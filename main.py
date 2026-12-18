@@ -98,11 +98,15 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if args.limite is not None and args.limite <= 0:
+        parser.error("--limite debe ser un entero mayor que cero.")
     config = Config.desde_env()
 
     sin_flags_cli = not any([
         args.dry_run, args.apply, args.probar_conexion, args.cli,
         args.barrido_completo, args.continuo, args.muestra,
+        args.solo_diccionario, args.limite is not None,
+        args.tabla != "ambas", args.pausa_bloques != 1.5,
     ])
     if args.ui or sin_flags_cli:
         from ui.visor import iniciar_visor

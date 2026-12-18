@@ -1506,19 +1506,15 @@ class PipelineMarcas:
             if not self.cancel_event.is_set() and pausa_seg > 0:
                 time.sleep(pausa_seg)
 
-        if todas_decisiones_sesion:
-            rutas = self.storage.exportar_reportes(
-                todas_decisiones_sesion,
-                corrida_id=corrida_id,
-                reglas_preparadas_mapeo_marcas=list(reglas_preparadas_sesion.values()),
-            )
-            ultimo_csv = str(rutas["csv"])
-            ultimo_json = str(rutas["json"])
-            ultimo_reglas_csv = str(rutas.get("reglas_propuestas_csv", ""))
-            ultimo_reglas_json = str(rutas.get("reglas_propuestas_json", ""))
-        else:
-            ultimo_reglas_csv = str(Path(self.config.sqlite_path).parent / "reglas_propuestas_ultima_corrida.csv")
-            ultimo_reglas_json = str(Path(self.config.sqlite_path).parent / "reglas_propuestas_ultima_corrida.json")
+        rutas = self.storage.exportar_reportes(
+            todas_decisiones_sesion,
+            corrida_id=corrida_id,
+            reglas_preparadas_mapeo_marcas=list(reglas_preparadas_sesion.values()),
+        )
+        ultimo_csv = str(rutas["csv"])
+        ultimo_json = str(rutas["json"])
+        ultimo_reglas_csv = str(rutas.get("reglas_propuestas_csv", ""))
+        ultimo_reglas_json = str(rutas.get("reglas_propuestas_json", ""))
 
         self._emitir("estado", {"texto": "Barrido completo finalizado / pausado.", "progreso": 100.0})
         resumen = {

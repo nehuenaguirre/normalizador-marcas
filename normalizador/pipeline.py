@@ -572,7 +572,7 @@ class PipelineMarcas:
                             "raw_db": info["raw_db"],
                             "norm_marca": norm_upper,
                             "accion": accion_dic,
-                            "origen": "GEMINI_IA" if meta_global else "DICCIONARIO_1999",
+                            "origen": str(meta_global.get("origen", "GEMINI_IA")) if meta_global else "DICCIONARIO_1999",
                             "confianza": meta_global.get("confianza", 1.0) if meta_global else 1.0,
                             "motivo": meta_global.get("motivo", "") if meta_global else "Coincidencia en mapeo_marcas / semilla canónica",
                             "productos_afectados": info["productos_afectados"],
@@ -1129,7 +1129,40 @@ class PipelineMarcas:
                     f"[GLOBAL] Gemini: lote {idx // tam + 1}/{total_lotes}, "
                     f"{len(lote)} marcas nuevas/revalidadas."
                 )
-                for dec in self.ia.normalizar_lote(lote):
+                try:
+                    decisiones_lote = self.ia.normalizar_lote(lote)
+                except Exception as exc_gemini:
+                    detalle = f"{type(exc_gemini).__name__}: {str(exc_gemini)[:220]}"
+                    self._log(
+                        f"[GLOBAL] Falló Gemini en este lote: {detalle}. "
+                        "Las marcas se dejan en REVISAR y se reintentarán en otra corrida.",
+                        "WARN",
+                    )
+                    for candidato in lote:
+                        raw_fallida = str(candidato["raw_marca"])
+                        decision_fallback = {
+                            "raw_marca": raw_fallida,
+                            "norm_marca": raw_fallida.strip().upper(),
+                            "accion": "REVISAR",
+                            "origen": "FALLBACK_LOCAL",
+                            "confianza": 0.0,
+                            "motivo": (
+                                "No se pudo consultar Gemini en esta corrida; se conserva la marca original. "
+                                + detalle
+                            ),
+                            "productos_afectados": int(candidato.get("productos_afectados", 0)),
+                            "productos_unicos": int(candidato.get("productos_unicos", 0)),
+                            "registros_analizados": int(candidato.get("registros_analizados", 0)),
+                            "ejemplos": candidato.get("ejemplos", []),
+                        }
+                        self._global_ia_decisions[raw_fallida] = decision_fallback
+                        self._global_revalidation_pending.add(raw_fallida)
+                        diccionario.registrar_nueva_regla(
+                            raw_fallida, raw_fallida.strip().upper(), "REVISAR"
+                        )
+                    continue
+
+                for dec in decisiones_lote:
                     raw_dec = str(dec.get("raw_marca") or "")
                     candidato = next((c for c in lote if c["raw_marca"] == raw_dec), None)
                     self._global_ia_decisions[raw_dec] = dec

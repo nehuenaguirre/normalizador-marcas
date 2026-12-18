@@ -327,27 +327,55 @@ class StorageLocal:
         if reglas_preparadas_mapeo_marcas is not None:
             ruta_reglas_csv = carpeta / "reglas_propuestas_ultima_corrida.csv"
             ruta_reglas_json = carpeta / "reglas_propuestas_ultima_corrida.json"
-            reglas_unicas: Dict[str, Dict[str, str]] = {}
+            reglas_unicas: Dict[str, Dict[str, Any]] = {}
             for regla in reglas_preparadas_mapeo_marcas:
                 raw = str(regla.get("raw_marca") or "")
                 norm = str(regla.get("norm_marca") or "").strip().upper()
                 accion = str(regla.get("accion") or "").strip().upper()
                 if not raw or not norm or accion not in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA"):
                     continue
+                try:
+                    confianza = float(regla.get("confianza", 0.0))
+                except (TypeError, ValueError):
+                    confianza = 0.0
+                ejemplos = regla.get("ejemplos") or []
+                motivos = regla.get("motivos_revalidacion") or []
+                mapeo_previo = regla.get("mapeo_previo") or {}
                 reglas_unicas[raw] = {
                     "raw_marca": raw,
                     "norm_marca": "SIN MARCA" if accion == "SIN_MARCA" else norm,
                     "accion": accion,
+                    "origen": str(regla.get("origen") or "DESCONOCIDO"),
+                    "confianza": confianza,
+                    "productos_afectados": int(regla.get("productos_afectados") or 0),
+                    "productos_unicos": int(regla.get("productos_unicos") or 0),
+                    "registros_analizados": int(regla.get("registros_analizados") or 0),
+                    "motivo": str(regla.get("motivo") or ""),
+                    "ejemplos": [str(x) for x in ejemplos] if isinstance(ejemplos, list) else [str(ejemplos)],
+                    "mapeo_previo": mapeo_previo if isinstance(mapeo_previo, dict) else {},
+                    "motivos_revalidacion": [str(x) for x in motivos] if isinstance(motivos, list) else [str(motivos)],
                 }
             filas_reglas = sorted(reglas_unicas.values(), key=lambda item: item["raw_marca"].casefold())
 
             def escribir_reglas_csv(path: Path) -> None:
+                campos_reglas = [
+                    "raw_marca", "norm_marca", "accion", "origen", "confianza",
+                    "productos_afectados", "productos_unicos", "registros_analizados",
+                    "motivo", "ejemplos", "mapeo_previo", "motivos_revalidacion",
+                ]
                 with open(path, "w", newline="", encoding="utf-8-sig") as f:
-                    writer = csv.DictWriter(
-                        f, fieldnames=["raw_marca", "norm_marca", "accion"]
-                    )
+                    writer = csv.DictWriter(f, fieldnames=campos_reglas)
                     writer.writeheader()
-                    writer.writerows(filas_reglas)
+                    for regla in filas_reglas:
+                        fila = dict(regla)
+                        fila["ejemplos"] = " | ".join(regla["ejemplos"][:5])
+                        fila["mapeo_previo"] = json.dumps(
+                            regla["mapeo_previo"], ensure_ascii=False, sort_keys=True
+                        )
+                        fila["motivos_revalidacion"] = " | ".join(
+                            regla["motivos_revalidacion"]
+                        )
+                        writer.writerow(fila)
 
             self._escribir_atomico(ruta_reglas_csv, escribir_reglas_csv)
 

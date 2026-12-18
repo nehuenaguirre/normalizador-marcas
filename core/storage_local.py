@@ -58,6 +58,20 @@ class StorageLocal:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_auditoria_marcas_corrida ON auditoria_marcas(corrida_id)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cache_decisiones_ia (
+                cache_key TEXT PRIMARY KEY,
+                raw_marca TEXT NOT NULL,
+                decision_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cache_decisiones_ia_expira ON cache_decisiones_ia(expires_at)"
+        )
         conn.commit()
 
     @contextmanager
@@ -135,6 +149,85 @@ class StorageLocal:
                 f"No se pudo guardar la auditoría SQLite en '{self.sqlite_path}': "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
+
+    def obtener_decision_ia(
+        self, cache_key: str, raw_marca: str | None = None
+    ) -> Dict[str, Any] | None:
+        """Recupera una decisión Gemini vigente solo para la misma huella de evidencia."""
+        if not cache_key:
+            return None
+        ahora = datetime.now(timezone.utc)
+        with self._conectar() as conn:
+            fila = conn.execute(
+                "SELECT raw_marca, decision_json, expires_at FROM cache_decisiones_ia WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if not fila:
+                return None
+            raw_guardada, decision_json, expira_raw = fila
+            try:
+                expira = datetime.fromisoformat(str(expira_raw))
+                decision = json.loads(decision_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                conn.execute("DELETE FROM cache_decisiones_ia WHERE cache_key = ?", (cache_key,))
+                return None
+            if expira.tzinfo is None:
+                expira = expira.replace(tzinfo=timezone.utc)
+            if expira <= ahora or not isinstance(decision, dict):
+                conn.execute("DELETE FROM cache_decisiones_ia WHERE cache_key = ?", (cache_key,))
+                return None
+            if raw_marca is not None and str(raw_guardada) != str(raw_marca):
+                return None
+            if str(decision.get("raw_marca") or "") != str(raw_guardada):
+                conn.execute("DELETE FROM cache_decisiones_ia WHERE cache_key = ?", (cache_key,))
+                return None
+            return decision
+
+    def guardar_decision_ia(
+        self,
+        cache_key: str,
+        raw_marca: str,
+        decision: Dict[str, Any],
+        ttl_dias: int = 30,
+    ) -> None:
+        """Guarda la respuesta Gemini aceptada para no repetir tokens con evidencia idéntica."""
+        if not cache_key or not str(raw_marca).strip():
+            raise ValueError("cache_key y raw_marca son obligatorios para cachear Gemini.")
+        if not isinstance(decision, dict):
+            raise TypeError("La decisión Gemini debe ser un objeto.")
+        ttl = max(1, int(ttl_dias))
+        ahora = datetime.now(timezone.utc)
+        expira = ahora + __import__("datetime").timedelta(days=ttl)
+        serializada = json.dumps(decision, ensure_ascii=False, allow_nan=False)
+        with self._conectar() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_decisiones_ia (
+                    cache_key, raw_marca, decision_json, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    raw_marca = excluded.raw_marca,
+                    decision_json = excluded.decision_json,
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at
+                """,
+                (
+                    cache_key,
+                    str(raw_marca),
+                    serializada,
+                    ahora.isoformat(),
+                    expira.isoformat(),
+                ),
+            )
+
+    def limpiar_cache_decisiones_ia(self) -> int:
+        """Elimina únicamente entradas vencidas del caché de Gemini."""
+        ahora = datetime.now(timezone.utc).isoformat()
+        with self._conectar() as conn:
+            cursor = conn.execute(
+                "DELETE FROM cache_decisiones_ia WHERE expires_at <= ?", (ahora,)
+            )
+            return int(cursor.rowcount)
 
     @staticmethod
     def _escribir_atomico(ruta: Path, escritor) -> None:

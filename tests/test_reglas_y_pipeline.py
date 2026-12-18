@@ -621,6 +621,13 @@ class TestReglasMarcas(unittest.TestCase):
         )
         self.assertTrue(any("texto de producto" in motivo for motivo in motivos_ruido))
 
+        motivos_alias = PipelineMarcas._motivos_revalidacion_regla(
+            "Dove Baby",
+            {"norm_marca": "DOVE", "accion": "VALIDA"},
+            False,
+        )
+        self.assertTrue(any("cambia la identidad textual" in motivo for motivo in motivos_alias))
+
     def test_gemini_recibe_el_mapeo_previo_como_contexto_no_como_verdad(self):
         class PoolCapturador(FakePool):
             def generar_json(self, prompt):

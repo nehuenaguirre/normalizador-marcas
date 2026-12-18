@@ -244,7 +244,7 @@ class StorageLocal:
         decisiones: List[Dict[str, Any]],
         auditoria_productos: List[Dict[str, Any]] | None = None,
         corrida_id: str = "",
-        reglas_preparadas_mapeo_marcas: List[Dict[str, str]] | None = None,
+        reglas_preparadas_mapeo_marcas: List[Dict[str, Any]] | None = None,
     ) -> Dict[str, Path]:
         carpeta = self.sqlite_path.parent
         carpeta.mkdir(parents=True, exist_ok=True)

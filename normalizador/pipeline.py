@@ -939,6 +939,8 @@ class PipelineMarcas:
         accion = str((regla_previa or {}).get("accion", "")).upper()
         if regla_previa and accion == "SIN_MARCA" and not es_marca_basura(raw):
             motivos.append("regla heredada SIN_MARCA aplicada a una etiqueta no genérica")
+        if regla_previa and accion == "REVISAR":
+            motivos.append("regla histórica ya marcada REVISAR; reintentar con evidencia actual")
         if conflicto_canonico:
             motivos.append("colisión entre reglas con la misma clave canónica")
         norm_previo = str((regla_previa or {}).get("norm_marca") or "").strip()
@@ -989,7 +991,8 @@ class PipelineMarcas:
                         raw_s = str(raw)
                         key, visible = (("TEXT", raw_s), raw_s) if raw_s.strip() else (("EMPTY", raw_s), "(VACIO)")
                     g = grupos.setdefault(key, {"raw_marca": visible, "raw_db": raw, "filas": 0,
-                        "eans": set(), "sin_ean": set(), "muestras": {}, "categorias": Counter()})
+                        "eans": set(), "sin_ean": set(), "muestras": {}, "categorias": Counter(),
+                        "huella_productos": hashlib.sha256()})
                     g["filas"] += 1
                     nombre = str(p.get("nombre") or "").strip()
                     ean = str(p.get("ean") or "").strip()
@@ -1010,6 +1013,19 @@ class PipelineMarcas:
                             if len(g["muestras"]) > 20: g["muestras"].pop(max(g["muestras"]))
                     cat = " > ".join(str(p.get(k) or "").strip() for k in ("cat1", "cat2", "cat3") if str(p.get(k) or "").strip())
                     if cat: g["categorias"][cat] += 1
+                    identidad_producto = {
+                        "tabla": tabla,
+                        "ean": ean,
+                        "store_url": str(p.get("store_url") or ""),
+                        "product_id": str(p.get("product_id") or ""),
+                        "nombre": nombre,
+                        "categoria": cat,
+                    }
+                    g["huella_productos"].update(
+                        json.dumps(
+                            identidad_producto, ensure_ascii=False, sort_keys=True
+                        ).encode("utf-8") + b"\\n"
+                    )
                 total += len(lote)
                 if tabla == "productos_validos":
                     cursor = json.dumps([str(lote[-1].get("store_url") or ""), str(lote[-1].get("product_id") or "")], ensure_ascii=False)
@@ -1057,9 +1073,11 @@ class PipelineMarcas:
                     } if regla_previa else None
                 ),
                 "motivos_revalidacion": motivos_revalidacion,
+                "huella_productos": g["huella_productos"].hexdigest(),
             }
             fingerprint_payload = {
                 "raw_marca": raw_s,
+                "huella_productos": candidato["huella_productos"],
                 "supabase_project": hashlib.sha256(
                     str(getattr(self.config, "supabase_1999_url", "") or "").strip().rstrip("/").encode("utf-8")
                 ).hexdigest(),

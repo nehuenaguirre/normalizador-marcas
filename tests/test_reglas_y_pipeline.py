@@ -822,7 +822,20 @@ class TestReglasMarcas(unittest.TestCase):
                 ],
                 corrida_id="test-run-123",
                 reglas_preparadas_mapeo_marcas=[
-                    {"raw_marca": "Marca vieja", "norm_marca": "MARCA NUEVA", "accion": "NORMALIZAR"},
+                    {
+                        "raw_marca": "Marca vieja",
+                        "norm_marca": "MARCA NUEVA",
+                        "accion": "NORMALIZAR",
+                        "origen": "GEMINI_IA",
+                        "confianza": 0.94,
+                        "motivo": "El catálogo confirma el nombre comercial",
+                        "productos_afectados": 12,
+                        "productos_unicos": 10,
+                        "registros_analizados": 12,
+                        "ejemplos": ["Shampoo Marca Nueva", "Acondicionador Marca Nueva"],
+                        "mapeo_previo": {"norm_marca": "FABRICANTE", "accion": "VALIDA"},
+                        "motivos_revalidacion": ["mapeo histórico cambia la identidad textual"],
+                    },
                     {"raw_marca": "Etiqueta genérica", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"},
                     {"raw_marca": "Dudosa", "norm_marca": "DUDOSA", "accion": "REVISAR"},
                 ],
@@ -842,7 +855,19 @@ class TestReglasMarcas(unittest.TestCase):
                     ("Marca vieja", "MARCA NUEVA", "NORMALIZAR"),
                 ],
             )
-            self.assertTrue(Path(rutas["reglas_propuestas_json"]).exists())
+            with open(rutas["reglas_propuestas_json"], encoding="utf-8") as f:
+                propuestas_json = json.load(f)
+            marca_vieja = next(x for x in propuestas_json if x["raw_marca"] == "Marca vieja")
+            self.assertEqual(marca_vieja["confianza"], 0.94)
+            self.assertEqual(marca_vieja["mapeo_previo"]["norm_marca"], "FABRICANTE")
+            self.assertIn("mapeo histórico", marca_vieja["motivos_revalidacion"][0])
+
+            propuesta_csv = next(x for x in reglas if x["raw_marca"] == "Marca vieja")
+            self.assertEqual(propuesta_csv["origen"], "GEMINI_IA")
+            self.assertEqual(propuesta_csv["productos_unicos"], "10")
+            self.assertIn("confirma el nombre comercial", propuesta_csv["motivo"])
+            self.assertIn("Shampoo Marca Nueva", propuesta_csv["ejemplos"])
+            self.assertIn("FABRICANTE", propuesta_csv["mapeo_previo"])
 
 
     def test_reglas_heredadas_sospechosas_se_envian_a_revalidacion(self):

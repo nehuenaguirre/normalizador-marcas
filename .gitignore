@@ -20,6 +20,7 @@ htmlcov/
 data/*.db
 data/*.sqlite
 data/*.sqlite3
+data/estado_barrido_completo.json
 data/reporte_ultima_corrida.*
 data/auditoria_*
 data/conflictos_*

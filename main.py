@@ -76,6 +76,11 @@ def main() -> None:
         help="Ejecuta una muestra limitada por tabla en vez de recorrer toda la base",
     )
     parser.add_argument(
+        "--reiniciar-barrido",
+        action="store_true",
+        help="Reinicia el checkpoint del barrido completo antes de empezar",
+    )
+    parser.add_argument(
         "--barrido-completo",
         action="store_true",
         help="Analiza toda la base por cursor seguro (DRY-RUN si no se solicita APPLY)",
@@ -100,11 +105,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.limite is not None and args.limite <= 0:
         parser.error("--limite debe ser un entero mayor que cero.")
+    if args.reiniciar_barrido and args.muestra:
+        parser.error("--reiniciar-barrido solo se utiliza con el barrido completo.")
     config = Config.desde_env()
 
     sin_flags_cli = not any([
         args.dry_run, args.apply, args.probar_conexion, args.cli,
-        args.barrido_completo, args.continuo, args.muestra,
+        args.barrido_completo, args.continuo, args.muestra, args.reiniciar_barrido,
         args.solo_diccionario, args.limite is not None,
         args.tabla != "ambas", args.pausa_bloques != 1.5,
     ])
@@ -121,9 +128,19 @@ def main() -> None:
     limite = args.limite if args.limite is not None else config.limite_productos
     pipeline = PipelineMarcas(config)
     usar_barrido_completo = (
-        args.barrido_completo or args.continuo or not args.muestra
+        args.barrido_completo or args.continuo or args.reiniciar_barrido or not args.muestra
     )
     if usar_barrido_completo:
+        if args.reiniciar_barrido:
+            tablas_estado = (
+                ["catalogo_completo", "productos_validos"]
+                if args.tabla == "ambas" else [args.tabla]
+            )
+            estado = pipeline.reiniciar_estado_barrido(tablas_estado)
+            print(
+                f"[OK] Checkpoint reiniciado para {', '.join(tablas_estado)}. "
+                "El barrido comenzará desde el inicio."
+            )
         resumen = pipeline.ejecutar_barrido_completo(
             apply=bool(args.apply),
             solo_diccionario=bool(args.solo_diccionario),

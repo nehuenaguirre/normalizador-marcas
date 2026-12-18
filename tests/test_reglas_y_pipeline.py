@@ -6,6 +6,7 @@ from unittest.mock import patch
 from contextlib import closing
 
 from core.config import Config, limpiar_url_env
+import main as app_main
 from core.gemini_pool import GeminiPool
 from core.storage_local import StorageLocal
 from core.supabase_repo import SupabaseRepo
@@ -42,6 +43,66 @@ class FakeResponse:
 
     def json(self):
         return self.payload
+
+
+class TestCli(unittest.TestCase):
+    def test_dry_run_en_consola_usa_barrido_completo_por_defecto(self):
+        config = Config(limite_productos=700)
+        llamadas = {}
+
+        class PipelineStub:
+            def __init__(self, received_config):
+                self.config = received_config
+
+            def ejecutar_barrido_completo(self, **kwargs):
+                llamadas["modo"] = "completo"
+                llamadas["kwargs"] = kwargs
+                return {"modo": "DRY-RUN"}
+
+            def ejecutar(self, **kwargs):
+                llamadas["modo"] = "muestra"
+                llamadas["kwargs"] = kwargs
+                return {"modo": "MUESTRA"}
+
+        with patch("sys.argv", ["main.py", "--dry-run"]), \
+             patch.object(app_main.Config, "desde_env", return_value=config), \
+             patch.object(app_main, "PipelineMarcas", PipelineStub), \
+             patch("builtins.print"):
+            app_main.main()
+
+        self.assertEqual(llamadas["modo"], "completo")
+        self.assertEqual(llamadas["kwargs"]["tamano_bloque"], 700)
+        self.assertFalse(llamadas["kwargs"]["apply"])
+
+    def test_muestra_debe_ser_explicita_y_respeta_limite(self):
+        config = Config(limite_productos=700)
+        llamadas = {}
+
+        class PipelineStub:
+            def __init__(self, received_config):
+                self.config = received_config
+
+            def ejecutar(self, **kwargs):
+                llamadas.update(kwargs)
+                return {"modo": "MUESTRA"}
+
+            def ejecutar_barrido_completo(self, **kwargs):
+                self.fail("No debe iniciar un barrido completo cuando se pidió --muestra")
+
+        with patch("sys.argv", ["main.py", "--dry-run", "--muestra", "--limite", "50"]), \
+             patch.object(app_main.Config, "desde_env", return_value=config), \
+             patch.object(app_main, "PipelineMarcas", PipelineStub), \
+             patch("builtins.print"):
+            app_main.main()
+
+        self.assertEqual(llamadas["limite"], 50)
+
+    def test_limite_no_positivo_se_rechaza(self):
+        with patch("sys.argv", ["main.py", "--dry-run", "--limite", "0"]), \
+             patch.object(app_main.Config, "desde_env") as cargar_config:
+            with self.assertRaises(SystemExit):
+                app_main.main()
+            cargar_config.assert_not_called()
 
 
 class TestReglasMarcas(unittest.TestCase):

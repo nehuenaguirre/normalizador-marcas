@@ -953,6 +953,18 @@ class TestReglasMarcas(unittest.TestCase):
                 set(segunda._global_ia_decisions), {"ALIVER", "Gum", "GUM"}
             )
 
+            # Un cambio en un título invalida el caché de ese grupo de marca.
+            productos[0]["nombre"] = "Crema Aliver nueva presentación"
+            pool_cambio = PoolPrimeraCorrida(respuesta)
+            tercera = crear_pipeline(
+                pool_cambio, StorageLocal(Path(temp) / "cache.sqlite")
+            )
+            tercera._preanalizar_contexto_global(
+                ["catalogo_completo"], DiccionarioMarcas(reglas),
+                solo_diccionario=False, corrida_id="cache-tercera",
+            )
+            self.assertEqual(pool_cambio.llamadas, 1)
+
     def test_preanalisis_revalida_reglas_sin_marca_y_colisiones_canonicas(self):
         class PoolCapturador(FakePool):
             def generar_json(self, prompt):

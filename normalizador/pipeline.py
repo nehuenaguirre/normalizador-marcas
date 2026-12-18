@@ -532,11 +532,11 @@ class PipelineMarcas:
                                 "raw_db": info["raw_db"],
                                 "norm_marca": raw_clave.strip().upper(),
                                 "accion": "REVISAR",
-                                "origen": "DICCIONARIO_1999",
+                                "origen": "FALLBACK_LOCAL",
                                 "confianza": 0.0,
                                 "motivo": (
                                     "Regla histórica sospechosa sin revalidar: Gemini no está disponible "
-                                    "o se ejecutó en modo solo-diccionario. Se conserva la marca original."
+                                    "o falló en esta corrida. Se conserva la marca original."
                                 ),
                                 "productos_afectados": info["productos_afectados"],
                                 "productos_unicos": info["productos_unicos"],
@@ -545,6 +545,56 @@ class PipelineMarcas:
                             }
                         )
                         continue
+
+                    # El modo muestra también da a Gemini la oportunidad de corregir
+                    # reglas sospechosas con el contexto limitado que se leyó.
+                    if not meta_global:
+                        motivos = self._motivos_revalidacion_regla(
+                            raw_clave,
+                            hit,
+                            bool(
+                                clave_canonica_busqueda(raw_clave)
+                                and clave_canonica_busqueda(raw_clave) in diccionario.conflictos_clave
+                            ),
+                        )
+                        if motivos:
+                            pool = getattr(self, "pool", None)
+                            ia = getattr(self, "ia", None)
+                            if (
+                                not solo_diccionario
+                                and pool is not None
+                                and getattr(pool, "disponible", False)
+                                and ia is not None
+                            ):
+                                candidato = dict(info)
+                                candidato["mapeo_previo"] = {
+                                    "norm_marca": str(hit.get("norm_marca") or ""),
+                                    "accion": str(hit.get("accion") or ""),
+                                }
+                                candidato["motivos_revalidacion"] = motivos
+                                pendientes_ia.append(candidato)
+                            else:
+                                _registrar_decision(
+                                    {
+                                        "raw_marca": raw_clave,
+                                        "raw_db": info["raw_db"],
+                                        "norm_marca": raw_clave.strip().upper(),
+                                        "accion": "REVISAR",
+                                        "origen": "FALLBACK_LOCAL",
+                                        "confianza": 0.0,
+                                        "motivo": (
+                                            "Regla histórica sospechosa sin Gemini disponible o en modo "
+                                            "solo-diccionario; se conserva la marca original. "
+                                            + "; ".join(motivos)
+                                        ),
+                                        "productos_afectados": info["productos_afectados"],
+                                        "productos_unicos": info["productos_unicos"],
+                                        "registros_analizados": info["registros_analizados"],
+                                        "ejemplos": info["ejemplos"],
+                                    }
+                                )
+                            continue
+
                     regla_decision = meta_global or hit
                     accion_dic = str(regla_decision.get("accion", "REVISAR")).upper()
                     norm_upper = str(regla_decision.get("norm_marca") or hit.get("norm_marca") or raw_clave).strip().upper()

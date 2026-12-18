@@ -244,6 +244,7 @@ class StorageLocal:
         decisiones: List[Dict[str, Any]],
         auditoria_productos: List[Dict[str, Any]] | None = None,
         corrida_id: str = "",
+        reglas_preparadas_mapeo_marcas: List[Dict[str, str]] | None = None,
     ) -> Dict[str, Path]:
         carpeta = self.sqlite_path.parent
         carpeta.mkdir(parents=True, exist_ok=True)
@@ -323,4 +324,39 @@ class StorageLocal:
 
                 self._escribir_atomico(ruta_conflictos, escribir_conflictos)
                 rutas["conflictos_ean_csv"] = ruta_conflictos
+        if reglas_preparadas_mapeo_marcas is not None:
+            ruta_reglas_csv = carpeta / "reglas_propuestas_ultima_corrida.csv"
+            ruta_reglas_json = carpeta / "reglas_propuestas_ultima_corrida.json"
+            reglas_unicas: Dict[str, Dict[str, str]] = {}
+            for regla in reglas_preparadas_mapeo_marcas:
+                raw = str(regla.get("raw_marca") or "")
+                norm = str(regla.get("norm_marca") or "").strip().upper()
+                accion = str(regla.get("accion") or "").strip().upper()
+                if not raw or not norm or accion not in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA"):
+                    continue
+                reglas_unicas[raw] = {
+                    "raw_marca": raw,
+                    "norm_marca": "SIN MARCA" if accion == "SIN_MARCA" else norm,
+                    "accion": accion,
+                }
+            filas_reglas = sorted(reglas_unicas.values(), key=lambda item: item["raw_marca"].casefold())
+
+            def escribir_reglas_csv(path: Path) -> None:
+                with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                    writer = csv.DictWriter(
+                        f, fieldnames=["raw_marca", "norm_marca", "accion"]
+                    )
+                    writer.writeheader()
+                    writer.writerows(filas_reglas)
+
+            self._escribir_atomico(ruta_reglas_csv, escribir_reglas_csv)
+
+            def escribir_reglas_json(path: Path) -> None:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(filas_reglas, f, ensure_ascii=False, indent=2)
+
+            self._escribir_atomico(ruta_reglas_json, escribir_reglas_json)
+            rutas["reglas_propuestas_csv"] = ruta_reglas_csv
+            rutas["reglas_propuestas_json"] = ruta_reglas_json
+
         return rutas

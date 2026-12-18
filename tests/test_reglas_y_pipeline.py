@@ -367,8 +367,10 @@ class TestReglasMarcas(unittest.TestCase):
             ("ALIVER", "ALIVER", "NORMALIZAR"),
         )
         self.assertEqual(propuesta["origen"], "GEMINI_IA")
-        self.assertEqual(propuesta["confianza"], 0.96)
-        self.assertEqual(propuesta["productos_unicos"], 1)
+        self.assertEqual(propuesta["confianza"], 0.97)
+        self.assertEqual(propuesta["productos_unicos"], 2)
+        self.assertIn("regla heredada SIN_MARCA", propuesta["motivos_revalidacion"][0])
+        self.assertEqual(propuesta["mapeo_previo"]["accion"], "SIN_MARCA")
 
     def test_error_gemini_en_muestra_suspende_lotes_restantes(self):
         class PoolConError(FakePool):
@@ -979,10 +981,14 @@ class TestReglasMarcas(unittest.TestCase):
         self.assertEqual(decision["accion"], "NORMALIZAR")
         self.assertEqual(decision["norm_marca"], "ALIVER")
         self.assertEqual(decision["origen"], "GEMINI_IA")
+        propuesta = resultado["reglas_preparadas_mapeo_marcas"][0]
         self.assertEqual(
-            resultado["reglas_preparadas_mapeo_marcas"],
-            [{"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR"}],
+            (propuesta["raw_marca"], propuesta["norm_marca"], propuesta["accion"]),
+            ("ALIVER", "ALIVER", "NORMALIZAR"),
         )
+        self.assertEqual(propuesta["origen"], "GEMINI_IA")
+        self.assertEqual(propuesta["confianza"], 0.96)
+        self.assertIn("Validado con el contexto", propuesta["motivo"])
 
     def test_regla_sospechosa_sin_gemini_se_marca_revisar(self):
         pipeline = PipelineMarcas.__new__(PipelineMarcas)

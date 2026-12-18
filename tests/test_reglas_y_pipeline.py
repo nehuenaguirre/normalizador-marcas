@@ -361,10 +361,14 @@ class TestReglasMarcas(unittest.TestCase):
         self.assertEqual(decision["origen"], "GEMINI_IA")
         self.assertIn('"mapeo_previo"', pool.prompt)
         self.assertIn("regla heredada SIN_MARCA", pool.prompt)
+        propuesta = resultado["reglas_preparadas_mapeo_marcas"][0]
         self.assertEqual(
-            resultado["reglas_preparadas_mapeo_marcas"],
-            [{"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR"}],
+            (propuesta["raw_marca"], propuesta["norm_marca"], propuesta["accion"]),
+            ("ALIVER", "ALIVER", "NORMALIZAR"),
         )
+        self.assertEqual(propuesta["origen"], "GEMINI_IA")
+        self.assertEqual(propuesta["confianza"], 0.96)
+        self.assertEqual(propuesta["productos_unicos"], 1)
 
     def test_error_gemini_en_muestra_suspende_lotes_restantes(self):
         class PoolConError(FakePool):

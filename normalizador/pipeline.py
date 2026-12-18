@@ -1211,7 +1211,7 @@ class PipelineMarcas:
                 "gemini_models": list(
                     getattr(self.pool, "modelos", getattr(self.config, "gemini_models", [])) or []
                 ),
-                "prompt_version": getattr(self.ia, "VERSION_PROMPT", "marca-contexto-v2"),
+                "prompt_version": getattr(self.ia, "VERSION_PROMPT", "marca-contexto-v3"),
                 "umbral_confianza": float(getattr(self.ia, "umbral_confianza", getattr(self.config, "umbral_confianza", 0.82))),
             }
             candidato["_cache_key"] = hashlib.sha256(

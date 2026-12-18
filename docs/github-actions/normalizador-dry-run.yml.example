@@ -71,6 +71,14 @@ jobs:
       - name: Probar Supabase y Gemini
         run: python scripts/check_connections.py
 
+      # Evita volver a publicar reportes viejos si la corrida falla antes de exportar nuevos.
+      - name: Limpiar reportes de corridas anteriores
+        shell: bash
+        run: |
+          rm -f data/reporte_ultima_corrida.csv data/reporte_ultima_corrida.json
+          rm -f data/reglas_propuestas_ultima_corrida.csv data/reglas_propuestas_ultima_corrida.json
+          rm -f data/auditoria_productos_*.csv data/conflictos_ean_*.csv
+
       # Una sola vuelta completa en DRY-RUN. Nunca usar --apply.
       # El modo programado no debe ejecutar --continuo: cada workflow es una corrida finita.
       - name: Analizar catálogo completo sin escribir en Supabase

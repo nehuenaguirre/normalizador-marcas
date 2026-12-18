@@ -108,5 +108,5 @@ El actualizador anterior agrupaba por marca/EAN y no respetaba esa identidad de 
 | `GEMINI_MODELS` | Orden de modelos Gemini |
 | `BATCH_SIZE_MARCAS` | Marcas por solicitud a Gemini |
 | `UMBRAL_CONFIANZA` | Umbral mínimo para normalizaciones |
-| `LIMITE_PRODUCTOS_POR_CORRIDA` | Tamaño de bloque predeterminado |
+| `LIMITE_PRODUCTOS_POR_CORRIDA` | Tamaño de bloque; en `--muestra`, máximo por tabla |
 | `SYNC_1997_ACTIVO` | Sincronización opcional con base 1997; desactivada por defecto |

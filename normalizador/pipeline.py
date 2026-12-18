@@ -1060,6 +1060,10 @@ class PipelineMarcas:
             }
             fingerprint_payload = {
                 "raw_marca": raw_s,
+                "supabase_project": hashlib.sha256(
+                    str(getattr(self.config, "supabase_1999_url", "") or "").strip().rstrip("/").encode("utf-8")
+                ).hexdigest(),
+                "tablas_consultadas": list(tablas),
                 "mapeo_previo": candidato["mapeo_previo"],
                 "productos_unicos": candidato["productos_unicos"],
                 "registros_analizados": candidato["registros_analizados"],
@@ -1113,7 +1117,7 @@ class PipelineMarcas:
                     if candidato:
                         self._global_ia_cache[candidato["_cache_key"]] = dict(dec)
                         saver = getattr(getattr(self, "storage", None), "guardar_decision_ia", None)
-                        if callable(saver):
+                        if callable(saver) and dec.get("origen") == "GEMINI_IA":
                             try:
                                 saver(candidato["_cache_key"], raw_dec, dec, ttl_dias=30)
                             except Exception as exc_cache:

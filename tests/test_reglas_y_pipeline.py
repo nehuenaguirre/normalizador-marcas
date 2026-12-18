@@ -660,6 +660,11 @@ class TestReglasMarcas(unittest.TestCase):
                     {"tabla_origen": "catalogo_completo", "ean": "779123", "raw_marca": "A", "ean_duplicado_en_tabla": "SI", "cantidad_registros_ean": 2, "conflicto_marca_ean": "NO"}
                 ],
                 corrida_id="test-run-123",
+                reglas_preparadas_mapeo_marcas=[
+                    {"raw_marca": "Marca vieja", "norm_marca": "MARCA NUEVA", "accion": "NORMALIZAR"},
+                    {"raw_marca": "Etiqueta genérica", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"},
+                    {"raw_marca": "Dudosa", "norm_marca": "DUDOSA", "accion": "REVISAR"},
+                ],
             )
             datos_json = json.loads(Path(rutas["json"]).read_text(encoding="utf-8"))
             self.assertEqual(datos_json[0]["corrida_id"], "test-run-123")
@@ -667,6 +672,16 @@ class TestReglasMarcas(unittest.TestCase):
                 fila = next(csv.DictReader(f))
             self.assertEqual(fila["corrida_id"], "test-run-123")
             self.assertTrue(Path(rutas["conflictos_ean_csv"]).exists())
+            with open(rutas["reglas_propuestas_csv"], encoding="utf-8-sig", newline="") as f:
+                reglas = list(csv.DictReader(f))
+            self.assertEqual(
+                [(r["raw_marca"], r["norm_marca"], r["accion"]) for r in reglas],
+                [
+                    ("Etiqueta genérica", "SIN MARCA", "SIN_MARCA"),
+                    ("Marca vieja", "MARCA NUEVA", "NORMALIZAR"),
+                ],
+            )
+            self.assertTrue(Path(rutas["reglas_propuestas_json"]).exists())
 
 
     def test_reglas_heredadas_sospechosas_se_envian_a_revalidacion(self):

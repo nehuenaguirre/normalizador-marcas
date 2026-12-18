@@ -2,7 +2,7 @@ import csv
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 from contextlib import contextmanager
@@ -197,7 +197,7 @@ class StorageLocal:
             raise TypeError("La decisión Gemini debe ser un objeto.")
         ttl = max(1, int(ttl_dias))
         ahora = datetime.now(timezone.utc)
-        expira = ahora + __import__("datetime").timedelta(days=ttl)
+        expira = ahora + timedelta(days=ttl)
         serializada = json.dumps(decision, ensure_ascii=False, allow_nan=False)
         with self._conectar() as conn:
             conn.execute(

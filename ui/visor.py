@@ -177,7 +177,8 @@ class VisorMarcasApp:
         barrido_bar = ttk.Frame(ctrl, style="Card.TFrame")
         barrido_bar.grid(row=1, column=0, columnspan=11, sticky="we", pady=(10, 0))
 
-        self.var_barrido_completo = tk.BooleanVar(value=False)
+        # El uso normal debe cubrir la base completa; el modo muestra siempre DRY-RUN.
+        self.var_barrido_completo = tk.BooleanVar(value=True)
         chk_barrido = tk.Checkbutton(
             barrido_bar,
             text="Barrer TODA la base por bloques (guarda offset y reanuda)",

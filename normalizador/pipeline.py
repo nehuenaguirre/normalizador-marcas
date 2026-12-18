@@ -1025,7 +1025,7 @@ class PipelineMarcas:
                     g["huella_productos"].update(
                         json.dumps(
                             identidad_producto, ensure_ascii=False, sort_keys=True
-                        ).encode("utf-8") + b"\\n"
+                        ).encode("utf-8") + bytes((10,))
                     )
                 total += len(lote)
                 if tabla == "productos_validos":

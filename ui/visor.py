@@ -334,7 +334,14 @@ class VisorMarcasApp:
     def _actualizar_texto_progreso_guardado(self, estado: Dict[str, Any] = None) -> None:
         if estado is None:
             pipe = PipelineMarcas(self.config)
-            estado = pipe.cargar_estado_barrido()
+            try:
+                estado = pipe.cargar_estado_barrido()
+            except RuntimeError as exc:
+                self.lbl_progreso_guardado.configure(
+                    text="Checkpoint inválido: usa Reiniciar Offset para comenzar desde cero."
+                )
+                self._agregar_log(str(exc), "WARN")
+                return
         tablas = estado.get("tablas_barrido") or ["catalogo_completo", "productos_validos"]
         t_idx = int(estado.get("tabla_idx", 0))
         t_nom = tablas[t_idx] if t_idx < len(tablas) else "COMPLETADO"
@@ -352,7 +359,12 @@ class VisorMarcasApp:
             "¿Querés volver el cursor del barrido completo a catalogo_completo offset 0?",
         ):
             pipe = PipelineMarcas(self.config)
-            est = pipe.reiniciar_estado_barrido()
+            tabla_seleccionada = self.var_tabla.get()
+            tablas = (
+                ["catalogo_completo", "productos_validos"]
+                if tabla_seleccionada == "ambas" else [tabla_seleccionada]
+            )
+            est = pipe.reiniciar_estado_barrido(tablas)
             self._actualizar_texto_progreso_guardado(est)
             self._agregar_log("Progreso del barrido reiniciado a offset 0.", "INFO")
 

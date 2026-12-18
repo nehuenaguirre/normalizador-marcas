@@ -1017,12 +1017,26 @@ class PipelineMarcas:
                 "ean_con_marcas_distintas": candidato["ean_con_marcas_distintas"],
                 "distribucion_categorias": candidato["distribucion_categorias"],
                 "ejemplos": candidato["ejemplos"],
+                "gemini_models": list(getattr(self.config, "gemini_models", []) or []),
+                "umbral_confianza": float(getattr(self.config, "umbral_confianza", 0.82)),
             }
             candidato["_cache_key"] = hashlib.sha256(
                 json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
             ).hexdigest()
             pendientes.append(candidato)
-            decision_cache = self._global_ia_cache.get(candidato["_cache_key"])
+            decision_cache = None if solo_diccionario else self._global_ia_cache.get(candidato["_cache_key"])
+            if decision_cache is None and not solo_diccionario:
+                getter = getattr(self.storage, "obtener_decision_ia", None)
+                if callable(getter):
+                    try:
+                        decision_cache = getter(candidato["_cache_key"], raw_marca=raw_s)
+                    except Exception as exc_cache:
+                        self._log(
+                            f"[CACHE GEMINI] No se pudo leer caché para {raw_s!r}: {exc_cache}",
+                            "WARN",
+                        )
+                if decision_cache:
+                    self._global_ia_cache[candidato["_cache_key"]] = dict(decision_cache)
             if decision_cache:
                 decision = dict(decision_cache)
                 self._global_ia_decisions[raw_s] = decision
@@ -1049,6 +1063,15 @@ class PipelineMarcas:
                     self._global_ia_decisions[raw_dec] = dec
                     if candidato:
                         self._global_ia_cache[candidato["_cache_key"]] = dict(dec)
+                        saver = getattr(self.storage, "guardar_decision_ia", None)
+                        if callable(saver):
+                            try:
+                                saver(candidato["_cache_key"], raw_dec, dec, ttl_dias=30)
+                            except Exception as exc_cache:
+                                self._log(
+                                    f"[CACHE GEMINI] No se pudo guardar decisión para {raw_dec!r}: {exc_cache}",
+                                    "WARN",
+                                )
                     diccionario.registrar_nueva_regla(
                         raw_dec, dec["norm_marca"], dec["accion"]
                     )

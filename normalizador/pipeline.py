@@ -642,9 +642,13 @@ class PipelineMarcas:
                     # Las decisiones de Gemini calculadas en el preanálisis global
                     # deben persistirse aunque ya estén en el diccionario de memoria.
                     if (
-                        meta_global
-                        and accion_dic in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA")
-                    ) or (not regla_previa or regla_previa.get("norm_marca") != norm_upper):
+                        accion_dic in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA")
+                        and (
+                            meta_global
+                            or not regla_previa
+                            or str(regla_previa.get("norm_marca") or "").strip().upper() != norm_upper
+                        )
+                    ):
                         nuevas_reglas_mapeo.append(
                             {
                                 "raw_marca": raw_clave,

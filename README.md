@@ -94,6 +94,8 @@ Cada futura ejecución de Actions hará **una sola vuelta completa** en DRY-RUN 
 
 El workflow `.github/workflows/tests.yml` sí está activo para probar cambios de código en los pull requests; no ejecuta el normalizador ni consulta Supabase/Gemini.
 
+La caché de GitHub Actions conserva `data/` entre futuras ejecuciones: SQLite permite reutilizar decisiones Gemini y el checkpoint permite reanudar bloques. La plantilla futura ejecuta una vuelta finita por job, publica los reportes como artifact y nunca activa `APPLY`. No se debe programar hasta revisar manualmente resultados, consumo de Gemini y tiempos reales de una corrida.
+
 ## Qué revisa Gemini
 
 Además de marcas que todavía no tienen regla, el preanálisis global reevalúa:
@@ -106,7 +108,9 @@ Gemini recibe el destino anterior como antecedente, pero no debe asumir que es c
 
 La primera corrida completa puede consumir bastantes solicitudes porque también revisa reglas históricas de alias/submarcas; el total depende de cuántas reglas sospechosas encuentre y del tamaño de lote. El tamaño predeterminado es 35 marcas por solicitud. `--solo-diccionario` evita llamadas a Gemini, pero las reglas históricas sospechosas quedan en `REVISAR` en vez de darse por válidas.
 
-Los reportes principales se guardan junto al archivo SQLite configurado en `sqlite_path`, dentro de `data/`: `reporte_ultima_corrida.csv`, `reporte_ultima_corrida.json` y reportes de auditoría por producto.
+Las decisiones Gemini se guardan en el SQLite local para evitar repetir llamadas al reiniciar el programa. El caché se reutiliza solo cuando coincide la huella completa de productos de la marca, el proyecto Supabase, las tablas analizadas, el mapeo anterior, los modelos configurados y el umbral de confianza. Las entradas vencen a los 30 días; una modificación de producto invalida la huella correspondiente. El caché local está en `data/normalizador_marcas.db` y se excluye de Git.
+
+Los reportes se guardan dentro de `data/`: `reporte_ultima_corrida.csv`, `reporte_ultima_corrida.json`, `reglas_propuestas_ultima_corrida.csv`, `reglas_propuestas_ultima_corrida.json` y reportes de auditoría por producto. Los archivos de propuestas contienen solo reglas listas para evaluación posterior; no se escriben en Supabase en DRY-RUN.
 
 ## Importante: APPLY todavía bloqueado
 

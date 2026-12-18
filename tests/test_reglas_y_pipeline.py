@@ -981,7 +981,9 @@ class TestReglasMarcas(unittest.TestCase):
         pipeline.pool = pool
         pipeline.ia = NormalizadorIAMarcas(pool)
         pipeline._global_ia_cache = {}
-        pipeline.storage = StorageLocal(Path(tempfile.gettempdir()) / "normalizador-test-gemini-failure.sqlite")
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        pipeline.storage = StorageLocal(Path(temp.name) / "cache.sqlite")
         pipeline._leer_rango_tabla_1999 = lambda tabla, cursor, cantidad: (
             productos if not cursor else []
         )

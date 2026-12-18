@@ -1452,6 +1452,24 @@ class PipelineMarcas:
 
         todas_decisiones_sesion: List[Dict[str, Any]] = []
         reglas_preparadas_sesion: Dict[str, Dict[str, str]] = {}
+        # El preanálisis global contiene todas las decisiones de marcas nuevas o
+        # sospechosas (incluidas las recuperadas del caché persistente si se reanuda).
+        # Precargar las propuestas evita que un reinicio pierda las reglas de bloques
+        # que ya se procesaron en una sesión anterior.
+        for raw_global, decision_global in getattr(self, "_global_ia_decisions", {}).items():
+            accion_global = str(decision_global.get("accion") or "").upper()
+            norm_global = str(decision_global.get("norm_marca") or "").strip().upper()
+            if (
+                raw_global
+                and not es_marca_basura(str(raw_global))
+                and norm_global
+                and accion_global in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA")
+            ):
+                reglas_preparadas_sesion[str(raw_global)] = {
+                    "raw_marca": str(raw_global),
+                    "norm_marca": "SIN MARCA" if accion_global == "SIN_MARCA" else norm_global,
+                    "accion": accion_global,
+                }
         reglas_totales = 0
         filas_1999_totales = defaultdict(int)
         filas_1997_totales = 0

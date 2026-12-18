@@ -754,6 +754,7 @@ class PipelineMarcas:
             "decisiones": decisiones,
             "marcas_distintas": len(decisiones),
             "reglas_upsert_mapeo_marcas": reglas_guardadas,
+            "reglas_preparadas_mapeo_marcas": list(nuevas_reglas_mapeo),
             "filas_actualizadas_1999": dict(filas_actualizadas_1999),
             "total_filas_bloque_1999": sum(filas_actualizadas_1999.values()),
             "filas_actualizadas_1997": filas_actualizadas_1997,

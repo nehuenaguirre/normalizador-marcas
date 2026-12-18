@@ -263,6 +263,50 @@ class TestReglasMarcas(unittest.TestCase):
         self.assertEqual(resultado["decisiones"][0]["accion"], "REVISAR")
         self.assertEqual(resultado["decisiones"][0]["norm_marca"], "ALIVER")
 
+    def test_destino_sin_marca_saneado_no_se_convierte_en_regla_propuesta(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+        pipeline.pool = FakePool([])
+
+        class StorageStub:
+            def registrar_corrida(self, *args, **kwargs):
+                pass
+
+            def exportar_reportes(self, decisiones, **kwargs):
+                return {"csv": Path("reporte.csv"), "json": Path("reporte.json")}
+
+        pipeline.storage = StorageStub()
+        pipeline._global_ia_decisions = {
+            "ALIVER": {
+                "raw_marca": "ALIVER",
+                "norm_marca": "SIN MARCA",
+                "accion": "NORMALIZAR",
+                "origen": "GEMINI_IA",
+                "confianza": 0.99,
+                "motivo": "respuesta mal formada de prueba",
+            }
+        }
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "NORMALIZAR"}
+        ])
+        resultado = pipeline._resolver_productos(
+            productos=[{"marca": "ALIVER", "nombre": "Crema facial Aliver"}],
+            diccionario=diccionario,
+            tablas_update=[],
+            apply=False,
+            solo_diccionario=False,
+            kpis={
+                "escaneados": 0, "distintas": 0, "diccionario": 0, "ia": 0,
+                "revisar": 0, "actualizadas_1999": 0,
+            },
+            corrida_id="test-destino-sin-marca",
+        )
+
+        self.assertEqual(resultado["decisiones"][0]["accion"], "REVISAR")
+        self.assertEqual(resultado["decisiones"][0]["norm_marca"], "ALIVER")
+        self.assertEqual(resultado["reglas_preparadas_mapeo_marcas"], [])
+
     def test_regla_normalizar_con_destino_sin_marca_no_borra_marca_real(self):
         pipeline = PipelineMarcas.__new__(PipelineMarcas)
         pipeline.cancel_event = threading.Event()

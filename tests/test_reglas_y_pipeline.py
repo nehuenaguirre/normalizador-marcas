@@ -366,6 +366,63 @@ class TestReglasMarcas(unittest.TestCase):
             [{"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR"}],
         )
 
+    def test_error_gemini_en_muestra_suspende_lotes_restantes(self):
+        class PoolConError(FakePool):
+            def __init__(self):
+                super().__init__([])
+                self.llamadas = 0
+
+            def generar_json(self, prompt):
+                self.llamadas += 1
+                raise RuntimeError("503 service unavailable")
+
+        pool = PoolConError()
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+        pipeline.config = Config(batch_size_marcas=1)
+        pipeline.pool = pool
+        pipeline.ia = NormalizadorIAMarcas(pool)
+
+        class StorageStub:
+            def registrar_corrida(self, *args, **kwargs):
+                pass
+
+            def exportar_reportes(self, decisiones, **kwargs):
+                return {"csv": Path("reporte.csv"), "json": Path("reporte.json")}
+
+        pipeline.storage = StorageStub()
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"},
+            {"raw_marca": "Dove Baby", "norm_marca": "DOVE", "accion": "VALIDA"},
+        ])
+        productos = [
+            {"marca": "ALIVER", "ean": "101", "nombre": "Crema facial Aliver", "cat1": "Belleza"},
+            {"marca": "Dove Baby", "ean": "102", "nombre": "Jabón Dove Baby", "cat1": "Higiene"},
+        ]
+        resultado = pipeline._resolver_productos(
+            productos=productos,
+            diccionario=diccionario,
+            tablas_update=[],
+            apply=False,
+            solo_diccionario=False,
+            kpis={
+                "escaneados": 0, "distintas": 0, "diccionario": 0, "ia": 0,
+                "revisar": 0, "actualizadas_1999": 0,
+            },
+            corrida_id="test-muestra-gemini-falla",
+        )
+
+        self.assertEqual(pool.llamadas, 1)
+        self.assertEqual(
+            {d["accion"] for d in resultado["decisiones"]},
+            {"REVISAR"},
+        )
+        self.assertEqual(
+            {d["norm_marca"] for d in resultado["decisiones"]},
+            {"ALIVER", "DOVE BABY"},
+        )
+
     def test_ia_no_convierte_marca_real_a_sin_marca(self):
         candidato = {"raw_marca": "ALIVER", "productos_afectados": 1, "ejemplos": ["Crema Aliver"]}
         pool = FakePool(

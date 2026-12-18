@@ -464,7 +464,7 @@ class PipelineMarcas:
 
         decisiones: List[Dict[str, Any]] = []
         pendientes_ia: List[Dict[str, Any]] = []
-        nuevas_reglas_mapeo: List[Dict[str, str]] = []
+        nuevas_reglas_mapeo: List[Dict[str, Any]] = []
         errores_actualizacion_supabase: List[Dict[str, str]] = []
 
         def _registrar_decision(dec: Dict[str, Any]) -> None:
@@ -1478,7 +1478,7 @@ class PipelineMarcas:
         self._emitir("kpis", dict(kpis))
 
         todas_decisiones_sesion: List[Dict[str, Any]] = []
-        reglas_preparadas_sesion: Dict[str, Dict[str, str]] = {}
+        reglas_preparadas_sesion: Dict[str, Dict[str, Any]] = {}
         # El preanálisis global contiene todas las decisiones de marcas nuevas o
         # sospechosas (incluidas las recuperadas del caché persistente si se reanuda).
         # Precargar las propuestas evita que un reinicio pierda las reglas de bloques

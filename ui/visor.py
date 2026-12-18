@@ -354,12 +354,16 @@ class VisorMarcasApp:
     def _reiniciar_offset_barrido(self) -> None:
         if self.en_ejecucion:
             return
+        tabla_seleccionada = self.var_tabla.get()
+        descripcion_tabla = (
+            "catalogo_completo y productos_validos"
+            if tabla_seleccionada == "ambas" else tabla_seleccionada
+        )
         if messagebox.askyesno(
             "Reiniciar progreso",
-            "¿Querés volver el cursor del barrido completo a catalogo_completo offset 0?",
+            f"¿Querés reiniciar el checkpoint de {descripcion_tabla} y comenzar desde el primer registro?",
         ):
             pipe = PipelineMarcas(self.config)
-            tabla_seleccionada = self.var_tabla.get()
             tablas = (
                 ["catalogo_completo", "productos_validos"]
                 if tabla_seleccionada == "ambas" else [tabla_seleccionada]

@@ -965,6 +965,55 @@ class TestReglasMarcas(unittest.TestCase):
             )
             self.assertEqual(pool_cambio.llamadas, 1)
 
+    def test_error_de_gemini_deja_marcas_en_revisar_y_no_aborta_barrido(self):
+        class PoolConError(FakePool):
+            def generar_json(self, prompt):
+                raise RuntimeError("429 quota exceeded")
+
+        productos = [
+            {"marca": "ALIVER", "ean": "100", "nombre": "Crema Aliver", "cat1": "Belleza"}
+        ]
+        pool = PoolConError([])
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+        pipeline.config = Config(batch_size_marcas=35)
+        pipeline.pool = pool
+        pipeline.ia = NormalizadorIAMarcas(pool)
+        pipeline._global_ia_cache = {}
+        pipeline.storage = StorageLocal(Path(tempfile.gettempdir()) / "normalizador-test-gemini-failure.sqlite")
+        pipeline._leer_rango_tabla_1999 = lambda tabla, cursor, cantidad: (
+            productos if not cursor else []
+        )
+
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"}
+        ])
+        pipeline._preanalizar_contexto_global(
+            ["catalogo_completo"], diccionario,
+            solo_diccionario=False, corrida_id="gemini-failure",
+        )
+
+        self.assertEqual(pipeline._global_ia_decisions["ALIVER"]["accion"], "REVISAR")
+        self.assertEqual(pipeline._global_ia_decisions["ALIVER"]["origen"], "FALLBACK_LOCAL")
+        self.assertIn("ALIVER", pipeline._global_revalidation_pending)
+
+        resultado = pipeline._resolver_productos(
+            productos=productos,
+            diccionario=diccionario,
+            tablas_update=[],
+            apply=False,
+            solo_diccionario=False,
+            kpis={
+                "escaneados": 0, "distintas": 0, "diccionario": 0, "ia": 0,
+                "revisar": 0, "actualizadas_1999": 0,
+            },
+            corrida_id="gemini-failure-resolver",
+        )
+        self.assertEqual(resultado["decisiones"][0]["accion"], "REVISAR")
+        self.assertEqual(resultado["decisiones"][0]["norm_marca"], "ALIVER")
+        self.assertEqual(resultado["decisiones"][0]["origen"], "FALLBACK_LOCAL")
+
     def test_preanalisis_revalida_reglas_sin_marca_y_colisiones_canonicas(self):
         class PoolCapturador(FakePool):
             def generar_json(self, prompt):

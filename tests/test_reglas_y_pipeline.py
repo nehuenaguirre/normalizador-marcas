@@ -97,6 +97,34 @@ class TestCli(unittest.TestCase):
 
         self.assertEqual(llamadas["limite"], 50)
 
+    def test_reiniciar_barrido_cli_usa_tablas_seleccionadas(self):
+        llamadas = {}
+
+        class PipelineStub:
+            def __init__(self, received_config):
+                pass
+
+            def reiniciar_estado_barrido(self, tablas):
+                llamadas["tablas_reiniciadas"] = tablas
+                return {"tabla_idx": 0}
+
+            def ejecutar_barrido_completo(self, **kwargs):
+                llamadas["barrido"] = kwargs
+                return {"modo": "DRY-RUN"}
+
+        with patch(
+            "sys.argv",
+            ["main.py", "--reiniciar-barrido", "--tabla", "productos_validos"],
+        ), patch.object(
+            app_main.Config, "desde_env", return_value=Config()
+        ), patch.object(
+            app_main, "PipelineMarcas", PipelineStub
+        ), patch("builtins.print"):
+            app_main.main()
+
+        self.assertEqual(llamadas["tablas_reiniciadas"], ["productos_validos"])
+        self.assertIn("barrido", llamadas)
+
     def test_limite_no_positivo_se_rechaza(self):
         with patch("sys.argv", ["main.py", "--dry-run", "--limite", "0"]), \
              patch.object(app_main.Config, "desde_env") as cargar_config:
@@ -877,6 +905,10 @@ class TestReglasMarcas(unittest.TestCase):
             self.assertEqual(cargado["ultimo_ean"], "779123")
             self.assertEqual(cargado["version"], 2)
             self.assertEqual(cargado["tablas_barrido"], ["catalogo_completo"])
+            reiniciado = pipeline.reiniciar_estado_barrido(["productos_validos"])
+            self.assertEqual(reiniciado["tablas_barrido"], ["productos_validos"])
+            self.assertEqual(reiniciado["tabla_idx"], 0)
+            self.assertEqual(reiniciado["offset"], 0)
             self.assertFalse(pipeline.estado_barrido_path.with_name("estado_barrido.json.tmp").exists())
 
             identidad_una_tabla = pipeline._identidad_barrido(["catalogo_completo"])

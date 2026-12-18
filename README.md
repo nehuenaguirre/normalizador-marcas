@@ -123,7 +123,7 @@ La primera corrida completa puede consumir bastantes solicitudes porque también
 
 Las decisiones Gemini se guardan en el SQLite local para evitar repetir llamadas al reiniciar el programa. El caché se reutiliza solo cuando coincide la huella completa de productos de la marca, el proyecto Supabase, las tablas analizadas, el mapeo anterior, los modelos configurados y el umbral de confianza. Las entradas vencen a los 30 días; una modificación de producto invalida la huella correspondiente. El caché local está en `data/normalizador_marcas.db` y se excluye de Git.
 
-Los reportes se guardan dentro de `data/`: `reporte_ultima_corrida.csv`, `reporte_ultima_corrida.json`, `reglas_propuestas_ultima_corrida.csv`, `reglas_propuestas_ultima_corrida.json` y reportes de auditoría por producto. Los archivos de propuestas contienen solo reglas listas para evaluación posterior; no se escriben en Supabase en DRY-RUN. En la interfaz y el resumen de consola también se informan las decisiones recuperadas del caché y las consultas que necesitaron evaluación nueva.
+Los reportes se guardan dentro de `data/`: `reporte_ultima_corrida.csv`, `reporte_ultima_corrida.json`, `reglas_propuestas_ultima_corrida.csv`, `reglas_propuestas_ultima_corrida.json` y reportes de auditoría por producto. El reporte de propuestas incluye marca original, destino, acción, procedencia, confianza, cantidad de productos, ejemplos, motivo y mapeo anterior cuando corresponde. Son reglas listas para evaluación posterior; no se escriben en Supabase en DRY-RUN. En la interfaz y el resumen de consola también se informan las decisiones recuperadas del caché y las consultas que necesitaron evaluación nueva.
 
 ## Importante: APPLY todavía bloqueado
 

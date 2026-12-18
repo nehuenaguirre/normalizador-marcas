@@ -335,7 +335,7 @@ class VisorMarcasApp:
         if estado is None:
             pipe = PipelineMarcas(self.config)
             estado = pipe.cargar_estado_barrido()
-        tablas = ["catalogo_completo", "productos_validos"]
+        tablas = estado.get("tablas_barrido") or ["catalogo_completo", "productos_validos"]
         t_idx = int(estado.get("tabla_idx", 0))
         t_nom = tablas[t_idx] if t_idx < len(tablas) else "COMPLETADO"
         offset = int(estado.get("offset", 0))
@@ -564,10 +564,13 @@ class VisorMarcasApp:
                     self.ultimo_csv = res.get("reporte_csv", "")
                     fallas = int(res.get("errores_actualizacion_supabase_total", 0))
                     nivel = "ERROR" if fallas else "OK"
+                    propuestas = res.get("reglas_propuestas_csv", "")
                     self._agregar_log(
                         f"Finalizado | Escaneados: {res['productos_escaneados']} | "
                         f"Gemini OK: {res['llamadas_gemini_ok']} | "
-                        f"Errores Supabase: {fallas} | CSV: {self.ultimo_csv}",
+                        f"Reglas propuestas: {res.get('reglas_preparadas_mapeo_marcas', 0)} | "
+                        f"Errores Supabase: {fallas} | CSV: {self.ultimo_csv} | "
+                        f"Propuestas: {propuestas}",
                         nivel,
                     )
                 elif tipo == "error":

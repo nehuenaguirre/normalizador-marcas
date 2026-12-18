@@ -1089,8 +1089,11 @@ class PipelineMarcas:
                 "ean_con_marcas_distintas": candidato["ean_con_marcas_distintas"],
                 "distribucion_categorias": candidato["distribucion_categorias"],
                 "ejemplos": candidato["ejemplos"],
-                "gemini_models": list(getattr(self.config, "gemini_models", []) or []),
-                "umbral_confianza": float(getattr(self.config, "umbral_confianza", 0.82)),
+                "gemini_models": list(
+                    getattr(self.pool, "modelos", getattr(self.config, "gemini_models", [])) or []
+                ),
+                "prompt_version": getattr(self.ia, "VERSION_PROMPT", "marca-contexto-v2"),
+                "umbral_confianza": float(getattr(self.ia, "umbral_confianza", getattr(self.config, "umbral_confianza", 0.82))),
             }
             candidato["_cache_key"] = hashlib.sha256(
                 json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")

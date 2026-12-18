@@ -633,6 +633,11 @@ class PipelineMarcas:
                             "ejemplos": info["ejemplos"],
                         }
                     )
+                    # _registrar_decision puede transformar NORMALIZAR -> REVISAR
+                    # cuando el destino es el sentinel SIN MARCA para una marca real.
+                    decision_saneada = decisiones[-1]
+                    accion_dic = str(decision_saneada.get("accion") or "REVISAR").upper()
+                    norm_upper = str(decision_saneada.get("norm_marca") or raw_clave).strip().upper()
                     regla_previa = diccionario.exacto.get(raw_clave)
                     # Las decisiones de Gemini calculadas en el preanálisis global
                     # deben persistirse aunque ya estén en el diccionario de memoria.

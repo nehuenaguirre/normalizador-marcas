@@ -815,6 +815,129 @@ class TestReglasMarcas(unittest.TestCase):
         self.assertEqual(decision["norm_marca"], "DOVE BABY")
         self.assertIn("Gemini no está disponible", decision["motivo"])
 
+    def test_cache_gemini_persiste_entre_instancias_y_respeta_vencimiento(self):
+        import sqlite3
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "cache.sqlite"
+            storage = StorageLocal(path)
+            decision = {
+                "raw_marca": "MARCA X",
+                "norm_marca": "MARCA X",
+                "accion": "NORMALIZAR",
+                "origen": "GEMINI_IA",
+                "confianza": 0.95,
+            }
+            storage.guardar_decision_ia("fingerprint-x", "MARCA X", decision)
+            storage_reabierto = StorageLocal(path)
+            self.assertEqual(
+                storage_reabierto.obtener_decision_ia("fingerprint-x", raw_marca="MARCA X"),
+                decision,
+            )
+            self.assertIsNone(
+                storage_reabierto.obtener_decision_ia("fingerprint-x", raw_marca="OTRA")
+            )
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute(
+                    "UPDATE cache_decisiones_ia SET expires_at = '2000-01-01T00:00:00+00:00' WHERE cache_key = ?",
+                    ("fingerprint-x",),
+                )
+                conn.commit()
+            self.assertIsNone(
+                storage_reabierto.obtener_decision_ia("fingerprint-x", raw_marca="MARCA X")
+            )
+
+    def test_checkpoint_es_atomico_y_se_vincula_a_proyecto_y_tablas(self):
+        with TemporaryDirectory() as temp:
+            pipeline = PipelineMarcas.__new__(PipelineMarcas)
+            pipeline.config = Config(supabase_1999_url="https://project-a.supabase.co")
+            pipeline.estado_barrido_path = Path(temp) / "estado_barrido.json"
+            pipeline.on_evento = None
+            estado = pipeline._nuevo_estado_barrido(["catalogo_completo"])
+            estado["offset"] = 1500
+            estado["ultimo_ean"] = "779123"
+            pipeline.guardar_estado_barrido(estado)
+
+            cargado = pipeline.cargar_estado_barrido()
+            self.assertEqual(cargado["offset"], 1500)
+            self.assertEqual(cargado["ultimo_ean"], "779123")
+            self.assertEqual(cargado["version"], 2)
+            self.assertEqual(cargado["tablas_barrido"], ["catalogo_completo"])
+            self.assertFalse(pipeline.estado_barrido_path.with_name("estado_barrido.json.tmp").exists())
+
+            identidad_una_tabla = pipeline._identidad_barrido(["catalogo_completo"])
+            identidad_dos_tablas = pipeline._identidad_barrido(
+                ["catalogo_completo", "productos_validos"]
+            )
+            self.assertNotEqual(identidad_una_tabla, identidad_dos_tablas)
+
+            pipeline.estado_barrido_path.write_text("{json incompleto", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "checkpoint de barrido está dañado"):
+                pipeline.cargar_estado_barrido()
+
+    def test_cache_persistente_evita_repetir_consulta_gemini_con_evidencia_igual(self):
+        class PoolPrimeraCorrida(FakePool):
+            def __init__(self, respuesta):
+                super().__init__(respuesta)
+                self.llamadas = 0
+
+            def generar_json(self, prompt):
+                self.llamadas += 1
+                self.prompt = prompt
+                return self.respuesta
+
+        class PoolNoDebeLlamar(FakePool):
+            def generar_json(self, prompt):
+                raise AssertionError("Se repitió una llamada Gemini aunque había caché persistida.")
+
+        productos = [
+            {"marca": "ALIVER", "ean": "100", "nombre": "Crema Aliver", "cat1": "Belleza"},
+            {"marca": "Gum", "ean": "200", "nombre": "Chicle Gum", "cat1": "Almacén"},
+            {"marca": "GUM", "ean": "300", "nombre": "Hilo dental GUM", "cat1": "Higiene"},
+        ]
+        reglas = [
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"},
+            {"raw_marca": "Gum", "norm_marca": "GÜM", "accion": "VALIDA"},
+            {"raw_marca": "GUM", "norm_marca": "GUM", "accion": "VALIDA"},
+        ]
+        respuesta = [
+            {"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR", "confianza": 0.97, "motivo": "Marca visible"},
+            {"raw_marca": "Gum", "norm_marca": "GÜM", "accion": "NORMALIZAR", "confianza": 0.96, "motivo": "Grafía"},
+            {"raw_marca": "GUM", "norm_marca": "GUM", "accion": "NORMALIZAR", "confianza": 0.96, "motivo": "Grafía"},
+        ]
+
+        def crear_pipeline(pool, storage):
+            pipeline = PipelineMarcas.__new__(PipelineMarcas)
+            pipeline.cancel_event = threading.Event()
+            pipeline.on_evento = None
+            pipeline.config = Config(batch_size_marcas=35)
+            pipeline.pool = pool
+            pipeline.ia = NormalizadorIAMarcas(pool)
+            pipeline.storage = storage
+            pipeline._global_ia_cache = {}
+            pipeline._leer_rango_tabla_1999 = lambda tabla, cursor, cantidad: (
+                productos if not cursor else []
+            )
+            return pipeline
+
+        with TemporaryDirectory() as temp:
+            storage = StorageLocal(Path(temp) / "cache.sqlite")
+            primera_pool = PoolPrimeraCorrida(respuesta)
+            primera = crear_pipeline(primera_pool, storage)
+            primera._preanalizar_contexto_global(
+                ["catalogo_completo"], DiccionarioMarcas(reglas),
+                solo_diccionario=False, corrida_id="cache-primera",
+            )
+            self.assertEqual(primera_pool.llamadas, 1)
+
+            segunda = crear_pipeline(PoolNoDebeLlamar([]), StorageLocal(Path(temp) / "cache.sqlite"))
+            segunda._preanalizar_contexto_global(
+                ["catalogo_completo"], DiccionarioMarcas(reglas),
+                solo_diccionario=False, corrida_id="cache-segunda",
+            )
+            self.assertEqual(
+                set(segunda._global_ia_decisions), {"ALIVER", "Gum", "GUM"}
+            )
+
     def test_preanalisis_revalida_reglas_sin_marca_y_colisiones_canonicas(self):
         class PoolCapturador(FakePool):
             def generar_json(self, prompt):

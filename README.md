@@ -61,6 +61,14 @@ El CLI recorre toda la base por bloques y usa checkpoint para reanudar desde el 
 python main.py --dry-run --limite 1500
 ```
 
+Para comenzar nuevamente desde el primer registro y descartar el cursor guardado:
+
+```powershell
+python main.py --dry-run --reiniciar-barrido
+```
+
+Podés combinarlo con `--tabla catalogo_completo` o `--tabla productos_validos`; el checkpoint se guarda con esa selección.
+
 ### Modo muestra (limitado)
 
 ```powershell

@@ -1,0 +1,107 @@
+import argparse
+import json
+from core.config import Config
+from core.gemini_pool import GeminiPool
+from core.supabase_repo import SupabaseRepo
+from normalizador.pipeline import PipelineMarcas
+
+
+def probar_conexion(config: Config) -> None:
+    print("=== VERIFICANDO CONEXIONES LOCALES ===")
+    config.validar_1999()
+
+    repo = SupabaseRepo(
+        url_1999=config.supabase_1999_url,
+        key_1999=config.supabase_1999_key,
+        url_1997=config.supabase_1997_url,
+        key_1997=config.supabase_1997_key,
+        sync_1997=config.sync_1997_activo,
+    )
+    estado_sb = repo.probar_conexion_1999()
+    print(f"[OK] Supabase 1999 conectado | Reglas actuales en mapeo_marcas: {estado_sb['mapeo_marcas_total']}")
+
+    pool = GeminiPool(config.gemini_api_keys, config.gemini_models)
+    print(f"[INFO] Probando {len(config.gemini_api_keys)} API keys de Gemini...")
+    resultados_keys = pool.probar_todas_las_keys()
+    for r in resultados_keys:
+        marca = "OK" if r["ok"] else "ERROR"
+        print(f"  - Key #{r['key_num']} ({r['key_preview']}): [{marca}] {r['modelo']} -> {r['detalle']}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Normalizador modular de marcas (Supabase 1999 + 3 API keys Gemini)"
+    )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Abre la pantalla visualizadora en tiempo real",
+    )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Fuerza ejecución en consola sin interfaz gráfica",
+    )
+    modo_escritura = parser.add_mutually_exclusive_group()
+    modo_escritura.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Ejecuta simulación sin escribir en Supabase",
+    )
+    modo_escritura.add_argument(
+        "--apply",
+        action="store_true",
+        help="Bloqueado por seguridad: falta actualización por PK única, auditoría por producto y rollback",
+    )
+    parser.add_argument(
+        "--solo-diccionario",
+        action="store_true",
+        help="Usa solo reglas locales + mapeo_marcas sin gastar tokens de Gemini",
+    )
+    parser.add_argument(
+        "--tabla",
+        choices=["catalogo_completo", "productos_validos", "ambas"],
+        default="ambas",
+        help="Tabla(s) de Supabase 1999 a procesar",
+    )
+    parser.add_argument(
+        "--limite",
+        type=int,
+        default=None,
+        help="Cantidad máxima de productos a leer por tabla",
+    )
+    parser.add_argument(
+        "--probar-conexion",
+        action="store_true",
+        help="Verifica acceso a Supabase 1999 y las 3 API keys de Gemini",
+    )
+
+    args = parser.parse_args()
+    config = Config.desde_env()
+
+    sin_flags_cli = not any([args.dry_run, args.apply, args.probar_conexion, args.cli])
+    if args.ui or sin_flags_cli:
+        from ui.visor import iniciar_visor
+
+        iniciar_visor(config)
+        return
+
+    if args.probar_conexion:
+        probar_conexion(config)
+        return
+
+    limite = args.limite if args.limite is not None else config.limite_productos
+    pipeline = PipelineMarcas(config)
+    resumen = pipeline.ejecutar(
+        apply=bool(args.apply),
+        solo_diccionario=bool(args.solo_diccionario),
+        tabla_objetivo=args.tabla,
+        limite=limite,
+    )
+
+    print("\n=== RESUMEN DE CORRIDA ===")
+    print(json.dumps(resumen, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

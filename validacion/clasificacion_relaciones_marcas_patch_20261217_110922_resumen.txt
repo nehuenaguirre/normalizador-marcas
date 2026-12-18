@@ -1,0 +1,23 @@
+CLASIFICACION DE RELACIONES ENTRE MARCAS - PATCH V2
+=======================================================
+Fecha: 2026-12-17T11:09:22
+Fuente: /mnt/data/proyecto_marcas_inspeccion/relaciones_marcas_v2_20261217_072718_evidencias_gtin.csv
+Evidencias: 5,673
+Pares de marcas: 1,885
+Evidencias P0 preservadas: 273
+Evidencias P0 que involucran genérico/sin marca: 99
+
+TIPOS DE RELACION:
+- CONFLICTO_IDENTIDAD_GTIN: 273
+- MARCA_VS_GENERICO_O_SIN_MARCA: 1,810
+- POSIBLE_ALIAS_TEXTUAL: 210
+- POSIBLE_JERARQUIA_O_MARCAS_DISTINTAS: 3,380
+
+SEGURIDAD:
+- Solo lectura: no modifica SQLite, archivos fuente, Supabase ni el diccionario.
+- P0 y tipo de relación son dimensiones independientes.
+- Alias es solo candidato; requiere validación humana.
+- La similitud de títulos informa mediana y cobertura, no solo el máximo.
+
+Detalle: /mnt/data/parche_normalizacion_marcas/validacion/clasificacion_relaciones_marcas_patch_20261217_110922_detalle_gtin.csv
+Resumen: /mnt/data/parche_normalizacion_marcas/validacion/clasificacion_relaciones_marcas_patch_20261217_110922_resumen_pares.csv

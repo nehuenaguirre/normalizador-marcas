@@ -1,0 +1,613 @@
+import threading
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from contextlib import closing
+
+from core.config import Config, limpiar_url_env
+from core.storage_local import StorageLocal
+from core.supabase_repo import SupabaseRepo
+from normalizador.diccionario import DiccionarioMarcas
+from normalizador.ia_marcas import NormalizadorIAMarcas
+from normalizador.pipeline import PipelineMarcas
+from normalizador.reglas import (
+    clave_canonica_busqueda,
+    es_marca_basura,
+    es_sentinel_sin_marca,
+    formato_titulo_inteligente,
+    limpieza_estructural_basica,
+)
+
+
+class FakePool:
+    disponible = True
+
+    def __init__(self, respuesta):
+        self.respuesta = respuesta
+
+    def generar_json(self, prompt):
+        return self.respuesta
+
+
+class FakeResponse:
+    def __init__(self, payload, status_code=200):
+        self.payload = payload
+        self.status_code = status_code
+        self.headers = {}
+        self.ok = 200 <= status_code < 400
+        self.reason = "OK"
+        self.text = ""
+
+    def json(self):
+        return self.payload
+
+
+class TestReglasMarcas(unittest.TestCase):
+    # PATCH_AUDITORIA_IDENTIDAD_V1
+    def test_config_rechaza_credenciales_de_ejemplo(self):
+        config = Config(
+            supabase_1999_url="https://TU_PROYECTO.supabase.co",
+            supabase_1999_key="TU_SUPABASE_KEY",
+        )
+        with self.assertRaisesRegex(ValueError, "valores de ejemplo"):
+            config.validar_1999()
+
+    def test_limpieza_url_markdown_con_barra_final(self):
+        sucia = "[https://abcde1999.supabase.co](https://abcde1999.supabase.co)/"
+        self.assertEqual(limpiar_url_env(sucia), "https://abcde1999.supabase.co")
+
+    def test_deteccion_basura_y_marcas_numericas(self):
+        for invalida in ("", "   ", None, "SIN MARCA", "s/m", "Genérico", "N/A", "12345", "varios"):
+            self.assertTrue(es_marca_basura(invalida), f"Debió marcarse como basura: {invalida}")
+        for valida in ("Coca-Cola", "YPF", "3M", "66", "4711", "La Serenísima"):
+            self.assertFalse(es_marca_basura(valida), f"No debió marcarse como basura: {valida}")
+
+    # PATCH_AUDITORIA_IDENTIDAD_V1
+    def test_sentinel_sin_marca_unifica_grafias(self):
+        for valor in ("SIN MARCA", "SIN_MARCA", "SIN-MARCA", "sin marcas"):
+            self.assertTrue(es_sentinel_sin_marca(valor))
+
+    def test_limpieza_societaria_simbolos_y_unicode(self):
+        self.assertEqual(limpieza_estructural_basica("ARCOR S.A.I.C.®"), "ARCOR")
+        self.assertEqual(limpieza_estructural_basica("Mastellone Hnos S.A."), "Mastellone Hnos")
+        self.assertEqual(limpieza_estructural_basica("Cafe\u0301"), "Café")
+
+    def test_formato_marca_mayusculas_y_acronimos(self):
+        self.assertEqual(formato_titulo_inteligente("YPF"), "YPF")
+        self.assertEqual(formato_titulo_inteligente("DULCE DE LECHE"), "DULCE DE LECHE")
+        self.assertEqual(formato_titulo_inteligente("COCA-COLA"), "COCA-COLA")
+
+    def test_clave_canonica_apostrofo_tildes_y_guiones(self):
+        self.assertEqual(clave_canonica_busqueda("L'Oréal®"), "LOREAL")
+        self.assertEqual(clave_canonica_busqueda("LOREAL"), "LOREAL")
+        self.assertEqual(clave_canonica_busqueda("COCA-COLA"), clave_canonica_busqueda("Coca Cola"))
+
+    def test_diccionario_matching_sin_tildes_ni_guiones(self):
+        dic = DiccionarioMarcas(
+            [{"raw_marca": "La Serenísima", "norm_marca": "La Serenísima", "accion": "MANTENER"}]
+        )
+        hit1 = dic.buscar_en_diccionario("LA SERENISIMA")
+        hit2 = dic.buscar_en_diccionario("la serenísima ")
+        self.assertIsNotNone(hit1)
+        self.assertEqual(hit1["norm_marca"], "LA SERENÍSIMA")
+        self.assertEqual(hit2["norm_marca"], "LA SERENÍSIMA")
+
+        con_espacios = DiccionarioMarcas(
+            [{"raw_marca": " COCA-COLA ", "norm_marca": "COCA-COLA", "accion": "NORMALIZAR"}]
+        )
+        self.assertEqual(con_espacios.buscar_en_diccionario(" COCA-COLA ")["norm_marca"], "COCA-COLA")
+
+    def test_colision_canonica_no_se_resuelve_silenciosamente(self):
+        dic = DiccionarioMarcas(
+            [
+                {"raw_marca": "L'Oreal", "norm_marca": "MARCA A", "accion": "NORMALIZAR"},
+                {"raw_marca": "LOREAL", "norm_marca": "MARCA B", "accion": "NORMALIZAR"},
+            ]
+        )
+        self.assertIsNone(dic.buscar_en_diccionario("L’OREAL"))
+        self.assertIsNone(dic.buscar_en_diccionario(" L'Oreal "))
+        self.assertEqual(dic.buscar_en_diccionario("L'Oreal")["norm_marca"], "MARCA A")
+
+    def test_inferencia_requiere_consenso_de_cuatro_ejemplos(self):
+        dic = DiccionarioMarcas()
+        self.assertIsNone(
+            dic.inferir_desde_ejemplos(
+                ["Gaseosa Coca-Cola Sabor Original 2.25 L", "Coca-Cola Zero 500 ml"]
+            )
+        )
+        self.assertIsNone(
+            dic.inferir_desde_ejemplos(
+                [
+                    "Gaseosa Coca-Cola Sabor Original 2.25 L",
+                    "Coca-Cola Zero 500 ml",
+                    "Pack Coca-Cola 1.5 L",
+                    "Agua mineral 500 ml",
+                ]
+            )
+        )
+        inferida = dic.inferir_desde_ejemplos(
+            [
+                "Gaseosa Coca-Cola Sabor Original 2.25 L",
+                "Coca-Cola Zero 500 ml",
+                "Pack Coca-Cola 1.5 L",
+                "Coca-Cola sin azúcar 1.5 L",
+                "Agua mineral 500 ml",
+            ]
+        )
+        self.assertEqual(inferida, "COCA-COLA")
+
+    def test_regla_heredada_sin_marca_no_borra_una_marca_real(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+
+        class StorageStub:
+            def registrar_corrida(self, *args, **kwargs):
+                pass
+
+            def exportar_reportes(self, decisiones, **kwargs):
+                return {"csv": Path("reporte.csv"), "json": Path("reporte.json")}
+
+        pipeline.storage = StorageStub()
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"}
+        ])
+        resultado = pipeline._resolver_productos(
+            productos=[{"marca": "ALIVER", "nombre": "Crema Aliver"}],
+            diccionario=diccionario,
+            tablas_update=[],
+            apply=False,
+            solo_diccionario=False,
+            kpis={"escaneados": 0, "distintas": 0, "diccionario": 0, "ia": 0, "revisar": 0, "actualizadas_1999": 0},
+            corrida_id="test-heredada",
+        )
+        self.assertEqual(resultado["decisiones"][0]["accion"], "REVISAR")
+        self.assertEqual(resultado["decisiones"][0]["norm_marca"], "ALIVER")
+
+    def test_regla_normalizar_con_destino_sin_marca_no_borra_marca_real(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+
+        class StorageStub:
+            def registrar_corrida(self, *args, **kwargs):
+                pass
+
+            def exportar_reportes(self, decisiones, **kwargs):
+                return {"csv": Path("reporte.csv"), "json": Path("reporte.json")}
+
+        pipeline.storage = StorageStub()
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN_MARCA", "accion": "NORMALIZAR"}
+        ])
+        resultado = pipeline._resolver_productos(
+            productos=[{"marca": "ALIVER", "nombre": "Crema Aliver"}],
+            diccionario=diccionario, tablas_update=[], apply=False, solo_diccionario=False,
+            kpis={"escaneados": 0, "distintas": 0, "diccionario": 0, "ia": 0, "revisar": 0, "actualizadas_1999": 0},
+            corrida_id="test-sentinel-peligroso",
+        )
+        decision = resultado["decisiones"][0]
+        self.assertEqual(decision["accion"], "REVISAR")
+        self.assertEqual(decision["norm_marca"], "ALIVER")
+        self.assertEqual(decision["tipo_confianza"], "COINCIDENCIA_REGLA")
+
+    def test_ia_no_convierte_marca_real_a_sin_marca(self):
+        candidato = {"raw_marca": "ALIVER", "productos_afectados": 1, "ejemplos": ["Crema Aliver"]}
+        pool = FakePool(
+            [{"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA", "confianza": 0.99, "motivo": "No coincide con el SKU"}]
+        )
+        decision = NormalizadorIAMarcas(pool).normalizar_lote([candidato])[0]
+        self.assertEqual(decision["accion"], "REVISAR")
+        self.assertIn("Protección", decision["motivo"])
+
+    def test_ia_cambio_de_marca_distinta_queda_en_revision(self):
+        candidato = {"raw_marca": "MAC", "productos_afectados": 20, "ejemplos": ["Funda Incase para Mac"]}
+        pool = FakePool(
+            [{"raw_marca": "MAC", "norm_marca": "INCASE", "accion": "NORMALIZAR", "confianza": 0.999, "motivo": "Marca del título"}]
+        )
+        decision = NormalizadorIAMarcas(pool).normalizar_lote([candidato])[0]
+        self.assertEqual(decision["accion"], "REVISAR")
+
+    def test_ia_confianza_invalida_no_aborta_lote(self):
+        candidato = {"raw_marca": "MARCA X", "productos_afectados": 1, "ejemplos": []}
+        pool = FakePool(
+            [{"raw_marca": "MARCA X", "norm_marca": "MARCA X", "accion": "NORMALIZAR", "confianza": "nan", "motivo": ""}]
+        )
+        decision = NormalizadorIAMarcas(pool).normalizar_lote([candidato])[0]
+        self.assertEqual(decision["accion"], "REVISAR")
+        self.assertEqual(decision["confianza"], 0.0)
+
+    def test_cursor_ean_completa_grupo_que_cruza_limite_de_pagina(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+
+        filas_remotas = [
+            {"ean": "000", "nombre": f"Producto {i:03d}", "marca": "A", "cat1": "X", "cat2": "Y"}
+            for i in range(499)
+        ]
+        filas_remotas += [
+            {"ean": "001", "nombre": f"Duplicado {i}", "marca": "B", "cat1": "X", "cat2": "Y"}
+            for i in range(3)
+        ]
+        filas_remotas.append(
+            {"ean": "002", "nombre": "Producto siguiente", "marca": "C", "cat1": "X", "cat2": "Y"}
+        )
+
+        class RepoFake:
+            url_1999 = "https://example.supabase.co"
+            key_1999 = "key"
+
+            @staticmethod
+            def _headers(key):
+                return {"apikey": key}
+
+            def _request_con_reintento(self, metodo, url, headers, params=None):
+                params = params or {}
+                ordenadas = sorted(filas_remotas, key=lambda r: (r["ean"], r["nombre"]))
+                filtro = params.get("ean", "")
+                if filtro.startswith("gt."):
+                    ordenadas = [r for r in ordenadas if r["ean"] > filtro[3:]]
+                elif filtro.startswith("eq."):
+                    ordenadas = [r for r in ordenadas if r["ean"] == filtro[3:]]
+                inicio, fin = map(int, headers["Range"].split("-"))
+                return FakeResponse(ordenadas[inicio : fin + 1])
+
+        pipeline.repo = RepoFake()
+        lote = pipeline._leer_rango_tabla_1999("productos_validos", "", 500)
+        self.assertEqual(len(lote), 502)
+        self.assertEqual(sum(1 for fila in lote if fila["ean"] == "001"), 3)
+        self.assertNotIn("002", {fila["ean"] for fila in lote})
+
+    def test_barrido_completo_falla_cerrado_con_ean_null(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+
+        class RepoFake:
+            url_1999 = "https://example.supabase.co"
+            key_1999 = "key"
+
+            @staticmethod
+            def _headers(key):
+                return {"apikey": key}
+
+            def _request_con_reintento(self, metodo, url, headers, params=None):
+                if params["ean"] == "is.null":
+                    return FakeResponse([{"ean": None}])
+                return FakeResponse([])
+
+        pipeline.repo = RepoFake()
+        with self.assertRaisesRegex(RuntimeError, "EAN NULL"):
+            pipeline._validar_ean_para_barrido(["catalogo_completo"])
+
+    def test_agrupar_preserva_valores_raw_exactos(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        grupos = pipeline._agrupar_marcas_cruda(
+            [
+                {"marca": "COCA-COLA", "nombre": "Producto A"},
+                {"marca": " COCA-COLA", "nombre": "Producto B"},
+                {"marca": "COCA-COLA ", "nombre": "Producto C"},
+                {"marca": None, "nombre": "Producto D"},
+                {"marca": "", "nombre": "Producto E"},
+            ]
+        )
+        self.assertEqual(len(grupos), 5)
+        raw_db = {g["raw_db"] for g in grupos.values()}
+        self.assertEqual(raw_db, {"COCA-COLA", " COCA-COLA", "COCA-COLA ", None, ""})
+
+    def test_actualizar_supabase_procesa_null_ean_sin_bucle(self):
+        repo = SupabaseRepo("https://example.supabase.co", "key")
+        llamadas = []
+
+        def fake_request(metodo, url, headers, params=None, json_body=None, reintentos=None):
+            llamadas.append((metodo, params))
+            if metodo == "GET" and params.get("ean") == "is.null":
+                return FakeResponse([{"ean": None}])
+            if metodo == "PATCH" and params.get("ean") == "is.null":
+                return FakeResponse([{"id": 1}, {"id": 2}])
+            if metodo == "GET" and params.get("ean") == "eq.":
+                return FakeResponse([])
+            if metodo == "GET" and params.get("ean") == "gt.":
+                return FakeResponse([])
+            raise AssertionError(f"Llamada inesperada: {metodo} {params}")
+
+        with patch.object(repo, "_request_con_reintento", side_effect=fake_request):
+            total = repo.actualizar_marca_en_tabla_1999("catalogo_completo", None, "SIN MARCA")
+        self.assertEqual(total, 2)
+        self.assertEqual(sum(1 for metodo, _ in llamadas if metodo == "PATCH"), 1)
+
+    def test_actualizar_supabase_procesa_ean_vacio(self):
+        repo = SupabaseRepo("https://example.supabase.co", "key")
+        pasos = {"not_null_get": 0}
+
+        def fake_request(metodo, url, headers, params=None, json_body=None, reintentos=None):
+            if metodo == "GET" and params.get("ean") == "is.null":
+                return FakeResponse([])
+            if metodo == "GET" and params.get("ean") == "eq.":
+                return FakeResponse([{"ean": ""}])
+            if metodo == "GET" and params.get("ean") == "gt.":
+                return FakeResponse([])
+            if metodo == "PATCH" and params.get("ean") == "eq.":
+                return FakeResponse([{"id": 7}])
+            raise AssertionError(f"Llamada inesperada: {metodo} {params}")
+
+        with patch.object(repo, "_request_con_reintento", side_effect=fake_request):
+            total = repo.actualizar_marca_en_tabla_1999("catalogo_completo", "MARCA RAW", "MARCA NUEVA")
+        self.assertEqual(total, 1)
+
+    def test_actualizar_marca_norm_usa_cursor_y_no_repite_pagina(self):
+        repo = SupabaseRepo("https://example.supabase.co", "key", lote_update=2)
+        cursores = []
+        parches = []
+
+        def fake_request(metodo, url, headers, params=None, json_body=None, reintentos=None):
+            if metodo == "GET" and params.get("ean") in ("is.null", "eq."):
+                return FakeResponse([])
+            if metodo == "GET" and str(params.get("ean", "")).startswith("gt."):
+                cursor = params["ean"][3:]
+                cursores.append(cursor)
+                paginas = {
+                    "": [{"ean": "100"}, {"ean": "200"}],
+                    "200": [{"ean": "300"}],
+                    "300": [],
+                }
+                return FakeResponse(paginas[cursor])
+            if metodo == "PATCH":
+                parches.append((params["ean"], json_body))
+                return FakeResponse([{"ean": "100"}, {"ean": "200"}] if len(parches) == 1 else [{"ean": "300"}])
+            raise AssertionError(f"Llamada inesperada: {metodo} {params}")
+
+        with patch.object(repo, "_request_con_reintento", side_effect=fake_request):
+            total = repo._actualizar_por_lotes_ean(
+                "https://example.supabase.co", "key", "productos", "MARCA RAW",
+                "marca_norm", "MARCA NUEVA", lote_size=2,
+            )
+
+        self.assertEqual(total, 3)
+        self.assertEqual(cursores, ["", "200", "300"])
+        self.assertEqual(len(parches), 2)
+        self.assertEqual(parches[0][0], 'in.(100,200)')
+
+    def test_filtros_postgrest_preservan_espacios_y_comillas(self):
+        repo = SupabaseRepo("https://example.supabase.co", "key")
+        self.assertEqual(repo._filtro_eq(" COCA-COLA "), 'eq." COCA-COLA "')
+        self.assertEqual(repo._filtro_in(["7790000000001", " A 2 "]), 'in.(7790000000001," A 2 ")')
+
+    def test_actualizar_supabase_aborta_si_no_confirma_patch(self):
+        repo = SupabaseRepo("https://example.supabase.co", "key")
+
+        def fake_request(metodo, url, headers, params=None, json_body=None, reintentos=None):
+            if metodo == "GET" and params.get("ean") == "is.null":
+                return FakeResponse([])
+            if metodo == "GET" and params.get("ean") == "eq.":
+                return FakeResponse([])
+            if metodo == "GET" and params.get("ean") == "gt.":
+                return FakeResponse([{"ean": "7790000000001"}])
+            if metodo == "PATCH":
+                return FakeResponse([])
+            raise AssertionError(f"Llamada inesperada: {metodo} {params}")
+
+        with patch.object(repo, "_request_con_reintento", side_effect=fake_request):
+            with self.assertRaisesRegex(RuntimeError, "no confirmó cambios"):
+                repo.actualizar_marca_en_tabla_1999("catalogo_completo", "MARCA RAW", "MARCA NUEVA")
+
+    def test_retry_solo_reintenta_http_transitorio(self):
+        repo = SupabaseRepo("https://example.supabase.co", "key", reintentos=3)
+        respuesta_503 = FakeResponse([], status_code=503)
+        respuesta_503.reason = "Unavailable"
+        respuesta_ok = FakeResponse([{"ok": True}])
+        repo.session.request = unittest.mock.Mock(side_effect=[respuesta_503, respuesta_ok])
+        with patch("core.supabase_repo.time.sleep"):
+            resp = repo._request_con_reintento("GET", "https://example.supabase.co/test", {})
+        self.assertEqual(resp.json(), [{"ok": True}])
+        self.assertEqual(repo.metricas["reintentos"], 1)
+
+        repo2 = SupabaseRepo("https://example.supabase.co", "key", reintentos=3)
+        respuesta_400 = FakeResponse([], status_code=400)
+        respuesta_400.reason = "Bad Request"
+        repo2.session.request = unittest.mock.Mock(return_value=respuesta_400)
+        with self.assertRaises(Exception):
+            repo2._request_con_reintento("GET", "https://example.supabase.co/test", {})
+        self.assertEqual(repo2.session.request.call_count, 1)
+
+    def test_auditoria_registra_aplicacion_por_decision(self):
+        with TemporaryDirectory() as temp:
+            storage = StorageLocal(Path(temp) / "audit.sqlite")
+            storage.registrar_corrida(
+                "test-run",
+                [
+                    {"raw_marca": "A", "norm_marca": "A", "accion": "NORMALIZAR", "origen": "TEST", "tipo_confianza": "COINCIDENCIA_REGLA", "aplicado_nube": True},
+                    {"raw_marca": "B", "norm_marca": "C", "accion": "REVISAR", "origen": "TEST", "aplicado_nube": False},
+                ],
+                aplicado_nube=True,
+            )
+            import sqlite3
+            with closing(sqlite3.connect(Path(temp) / "audit.sqlite")) as conn:
+                valores = conn.execute(
+                    "SELECT raw_marca, aplicado_nube, tipo_confianza FROM auditoria_marcas ORDER BY raw_marca"
+                ).fetchall()
+            self.assertEqual(valores, [("A", 1, "COINCIDENCIA_REGLA"), ("B", 0, "NO_CALIBRADA")])
+
+
+    def test_auditoria_por_producto_expande_decision_de_grupo(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        productos = [
+            {"ean": "7791", "marca": "GADNIC", "nombre": "Bloques Gadnic Magnéticos", "cat1": "Juguetes", "cat2": "Bloques", "_tabla_origen": "catalogo_completo"},
+            {"ean": "7792", "marca": "GADNIC", "nombre": "Nebulizador Omron Compresor", "cat1": "Salud", "cat2": "Nebulizadores", "_tabla_origen": "productos_validos"},
+        ]
+        decisiones = [{"raw_db": "GADNIC", "raw_marca": "GADNIC", "norm_marca": "GADNIC", "accion": "VALIDA", "origen": "DICCIONARIO_1999", "confianza": 1.0, "tipo_confianza": "COINCIDENCIA_REGLA", "productos_afectados": 2, "motivo": "Regla"}]
+        filas = pipeline._construir_auditoria_productos(productos, decisiones)
+        self.assertEqual(len(filas), 2)
+        self.assertEqual(filas[0]["titulo_menciona_destino"], "MENCIONA_DESTINO_EN_TITULO")
+        self.assertEqual(filas[1]["titulo_menciona_destino"], "NO_MENCIONA_DESTINO_EN_TITULO")
+        self.assertEqual(filas[1]["tabla_origen"], "productos_validos")
+
+
+    def test_ia_no_acepta_recorte_semantico_con_un_solo_ean(self):
+        candidato = {
+            "raw_marca": "CARNES LA ESTANCIA",
+            "productos_unicos": 1,
+            "registros_analizados": 2,
+            "productos_afectados": 2,
+            "ejemplos": ["Milanesa De Peceto Rebozada x Kg"],
+        }
+        pool = FakePool([
+            {
+                "raw_marca": "CARNES LA ESTANCIA",
+                "norm_marca": "LA ESTANCIA",
+                "accion": "NORMALIZAR",
+                "confianza": 0.95,
+                "motivo": "Eliminación de palabra genérica",
+            }
+        ])
+        decision = NormalizadorIAMarcas(pool).normalizar_lote([candidato])[0]
+        self.assertEqual(decision["accion"], "REVISAR")
+        self.assertIn("un solo EAN", decision["motivo"])
+        self.assertEqual(decision["productos_unicos"], 1)
+        self.assertEqual(decision["productos_afectados"], 2)
+        self.assertEqual(decision["registros_analizados"], 2)
+
+    def test_ia_permite_ajuste_de_formato_con_un_solo_ean(self):
+        candidato = {"raw_marca": "Klipxtreme", "productos_unicos": 1, "ejemplos": ["Parlante Klipxtreme"]}
+        pool = FakePool([
+            {
+                "raw_marca": "Klipxtreme",
+                "norm_marca": "KLIP XTREME",
+                "accion": "NORMALIZAR",
+                "confianza": 0.95,
+                "motivo": "Separación tipográfica",
+            }
+        ])
+        decision = NormalizadorIAMarcas(pool).normalizar_lote([candidato])[0]
+        self.assertEqual(decision["accion"], "NORMALIZAR")
+
+    def test_agrupar_preserva_registros_y_cuenta_ean_unicos(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        grupos = pipeline._agrupar_marcas_cruda([
+            {"marca": "ZURU", "ean": "1930521", "nombre": "Producto", "_tabla_origen": "catalogo_completo"},
+            {"marca": "ZURU", "ean": "1930521", "nombre": "Producto", "_tabla_origen": "productos_validos"},
+            {"marca": "ZURU", "ean": "1930522", "nombre": "Producto 2", "_tabla_origen": "productos_validos"},
+        ])
+        grupo = next(iter(grupos.values()))
+        self.assertEqual(grupo["productos_afectados"], 3)
+        self.assertEqual(grupo["registros_analizados"], 3)
+        self.assertEqual(grupo["productos_unicos"], 2)
+
+    def test_auditoria_detecta_conflicto_de_marca_para_mismo_ean(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        productos = [
+            {"ean": "779123", "marca": "Xshot", "nombre": "Lanzador Xshot", "_tabla_origen": "catalogo_completo"},
+            {"ean": "779123", "marca": "Zuru", "nombre": "Lanzador Zuru Xshot", "_tabla_origen": "productos_validos"},
+        ]
+        decisiones = [
+            {"raw_db": "Xshot", "raw_marca": "Xshot", "norm_marca": "X-SHOT", "accion": "NORMALIZAR", "origen": "TEST"},
+            {"raw_db": "Zuru", "raw_marca": "Zuru", "norm_marca": "ZURU", "accion": "VALIDA", "origen": "TEST"},
+        ]
+        filas = pipeline._construir_auditoria_productos(productos, decisiones)
+        self.assertEqual(len(filas), 2)
+        self.assertEqual({f["conflicto_marca_ean"] for f in filas}, {"SI"})
+        self.assertIn("X-SHOT", filas[0]["detalle_conflicto_ean"])
+        self.assertIn("ZURU", filas[0]["detalle_conflicto_ean"])
+        resumen = pipeline._resumir_integridad_ean(filas)
+        self.assertEqual(resumen["ean_con_conflicto_de_marca"], 1)
+
+    def test_auditoria_detecta_ean_duplicado_en_misma_tabla(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        productos = [
+            {"ean": "779123", "marca": "ZURU", "nombre": "Producto A", "_tabla_origen": "productos_validos"},
+            {"ean": "779123", "marca": "ZURU", "nombre": "Producto B", "_tabla_origen": "productos_validos"},
+        ]
+        decisiones = [
+            {"raw_db": "ZURU", "raw_marca": "ZURU", "norm_marca": "ZURU", "accion": "VALIDA", "origen": "TEST"},
+        ]
+        filas = pipeline._construir_auditoria_productos(productos, decisiones)
+        self.assertEqual({f["ean_duplicado_en_tabla"] for f in filas}, {"SI"})
+        self.assertEqual({f["conflicto_marca_ean"] for f in filas}, {"NO"})
+        resumen = pipeline._resumir_integridad_ean(filas)
+        self.assertEqual(resumen["ean_duplicados_en_tabla"], 1)
+        self.assertEqual(resumen["filas_excedentes_por_ean_duplicado"], 1)
+
+    def test_sqlite_recrea_tabla_antes_de_registrar(self):
+        import sqlite3
+        with TemporaryDirectory() as temp:
+            db_path = Path(temp) / "audit.sqlite"
+            storage = StorageLocal(db_path)
+            # Simula archivo reemplazado/tabla eliminada después del arranque.
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute("DROP TABLE auditoria_marcas")
+                conn.commit()
+            storage.registrar_corrida(
+                "test-repair",
+                [{"raw_marca": "A", "norm_marca": "A", "accion": "VALIDA", "origen": "TEST"}],
+                aplicado_nube=False,
+            )
+            with closing(sqlite3.connect(db_path)) as conn:
+                cantidad = conn.execute("SELECT COUNT(*) FROM auditoria_marcas").fetchone()[0]
+            self.assertEqual(cantidad, 1)
+            self.assertTrue(storage.verificar()["tabla_ok"])
+
+    def test_migracion_sqlite_preserva_historicos_sin_fingir_contadores(self):
+        import sqlite3
+        with TemporaryDirectory() as temp:
+            db_path = Path(temp) / "legacy.sqlite"
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute(
+                    """CREATE TABLE auditoria_marcas (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        corrida_id TEXT NOT NULL,
+                        raw_marca TEXT NOT NULL,
+                        norm_marca TEXT NOT NULL,
+                        accion TEXT NOT NULL,
+                        origen TEXT NOT NULL,
+                        confianza REAL NOT NULL,
+                        tipo_confianza TEXT NOT NULL DEFAULT 'NO_CALIBRADA',
+                        motivo TEXT,
+                        productos_afectados INTEGER DEFAULT 0,
+                        aplicado_nube INTEGER DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    )"""
+                )
+                conn.execute(
+                    """INSERT INTO auditoria_marcas
+                       (corrida_id,raw_marca,norm_marca,accion,origen,confianza,created_at,productos_afectados)
+                       VALUES ('old-run','A','A','VALIDA','TEST',1.0,'2026-01-01',12)"""
+                )
+                conn.commit()
+            storage = StorageLocal(db_path)
+            with closing(sqlite3.connect(db_path)) as conn:
+                old_values = conn.execute(
+                    "SELECT productos_unicos, registros_analizados FROM auditoria_marcas WHERE corrida_id='old-run'"
+                ).fetchone()
+            self.assertEqual(old_values, (None, None))
+            storage.registrar_corrida(
+                "new-run",
+                [{"raw_marca": "B", "norm_marca": "B", "accion": "VALIDA", "origen": "TEST", "productos_afectados": 2, "productos_unicos": 1, "registros_analizados": 2}],
+                aplicado_nube=False,
+            )
+            with closing(sqlite3.connect(db_path)) as conn:
+                new_values = conn.execute(
+                    "SELECT productos_unicos, registros_analizados FROM auditoria_marcas WHERE corrida_id='new-run'"
+                ).fetchone()
+            self.assertEqual(new_values, (1, 2))
+
+    def test_reportes_incluyen_corrida_id_y_conflictos(self):
+        import csv
+        import json
+        with TemporaryDirectory() as temp:
+            storage = StorageLocal(Path(temp) / "audit.sqlite")
+            rutas = storage.exportar_reportes(
+                [{"raw_marca": "A", "norm_marca": "A", "accion": "VALIDA", "origen": "TEST"}],
+                auditoria_productos=[
+                    {"tabla_origen": "catalogo_completo", "ean": "779123", "raw_marca": "A", "ean_duplicado_en_tabla": "SI", "cantidad_registros_ean": 2, "conflicto_marca_ean": "NO"}
+                ],
+                corrida_id="test-run-123",
+            )
+            datos_json = json.loads(Path(rutas["json"]).read_text(encoding="utf-8"))
+            self.assertEqual(datos_json[0]["corrida_id"], "test-run-123")
+            with open(rutas["csv"], encoding="utf-8-sig", newline="") as f:
+                fila = next(csv.DictReader(f))
+            self.assertEqual(fila["corrida_id"], "test-run-123")
+            self.assertTrue(Path(rutas["conflictos_ean_csv"]).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1167,16 +1167,21 @@ class PipelineMarcas:
                     candidato = next((c for c in lote if c["raw_marca"] == raw_dec), None)
                     self._global_ia_decisions[raw_dec] = dec
                     if candidato:
-                        self._global_ia_cache[candidato["_cache_key"]] = dict(dec)
-                        saver = getattr(getattr(self, "storage", None), "guardar_decision_ia", None)
-                        if callable(saver) and dec.get("origen") == "GEMINI_IA":
-                            try:
-                                saver(candidato["_cache_key"], raw_dec, dec, ttl_dias=30)
-                            except Exception as exc_cache:
-                                self._log(
-                                    f"[CACHE GEMINI] No se pudo guardar decisión para {raw_dec!r}: {exc_cache}",
-                                    "WARN",
-                                )
+                        if dec.get("origen") == "GEMINI_IA":
+                            self._global_ia_cache[candidato["_cache_key"]] = dict(dec)
+                            saver = getattr(getattr(self, "storage", None), "guardar_decision_ia", None)
+                            if callable(saver):
+                                try:
+                                    saver(candidato["_cache_key"], raw_dec, dec, ttl_dias=30)
+                                except Exception as exc_cache:
+                                    self._log(
+                                        f"[CACHE GEMINI] No se pudo guardar decisión para {raw_dec!r}: {exc_cache}",
+                                        "WARN",
+                                    )
+                        else:
+                            # FALLBACK_LOCAL no es una respuesta válida del modelo:
+                            # no debe quedar cacheado y debe reintentarse en otra vuelta.
+                            self._global_revalidation_pending.add(raw_dec)
                     diccionario.registrar_nueva_regla(
                         raw_dec, dec["norm_marca"], dec["accion"]
                     )
@@ -1204,11 +1209,27 @@ class PipelineMarcas:
                 detalles.append(f"{key[0]}:{raw or '(VACIO)'} -> {marca}")
             if len(efectivos) > 1:
                 self._global_conflictos_ean[ean] = " | ".join(sorted(set(detalles)))
+        reglas_heredadas_total = sum(1 for c in pendientes if c.get("mapeo_previo"))
+        marcas_nuevas_total = len(pendientes) - reglas_heredadas_total
+        pendientes_raw = set(self._global_revalidation_pending)
+        reglas_heredadas_pendientes = sum(
+            1 for c in pendientes
+            if c.get("mapeo_previo") and c["raw_marca"] in pendientes_raw
+        )
+        marcas_nuevas_pendientes = sum(
+            1 for c in pendientes
+            if not c.get("mapeo_previo") and c["raw_marca"] in pendientes_raw
+        )
         self._log(
             f"[GLOBAL] Inventario terminado: {len(grupos)} valores de marca; "
-            f"{sum(1 for c in pendientes if c.get('mapeo_previo'))} reglas heredadas revalidadas y "
-            f"{sum(1 for c in pendientes if not c.get('mapeo_previo'))} marcas nuevas; "
-            f"{len(self._global_conflictos_ean)} EAN con marcas efectivamente distintas.", "OK"
+            f"reglas heredadas {reglas_heredadas_total} detectadas "
+            f"({reglas_heredadas_total - reglas_heredadas_pendientes} evaluadas, "
+            f"{reglas_heredadas_pendientes} pendientes); "
+            f"marcas nuevas {marcas_nuevas_total} detectadas "
+            f"({marcas_nuevas_total - marcas_nuevas_pendientes} evaluadas, "
+            f"{marcas_nuevas_pendientes} pendientes); "
+            f"{len(self._global_conflictos_ean)} EAN con marcas efectivamente distintas.",
+            "WARN" if pendientes_raw else "OK",
         )
 
     def ejecutar_barrido_completo(

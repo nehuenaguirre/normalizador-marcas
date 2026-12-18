@@ -645,6 +645,15 @@ class PipelineMarcas:
                                 "raw_marca": raw_clave,
                                 "norm_marca": norm_upper,
                                 "accion": accion_dic,
+                                "origen": "GEMINI_IA" if meta_global else "DICCIONARIO_1999",
+                                "confianza": float(meta_global.get("confianza", 1.0)) if meta_global else 1.0,
+                                "motivo": str(meta_global.get("motivo", "")) if meta_global else "Coincidencia histórica del diccionario",
+                                "productos_afectados": info["productos_afectados"],
+                                "productos_unicos": info["productos_unicos"],
+                                "registros_analizados": info["registros_analizados"],
+                                "ejemplos": list(info["ejemplos"]),
+                                "mapeo_previo": dict(meta_global.get("mapeo_previo") or {}) if meta_global else {},
+                                "motivos_revalidacion": list(meta_global.get("motivos_revalidacion") or []),
                             }
                         )
                     continue
@@ -783,6 +792,12 @@ class PipelineMarcas:
 
                 for r in resueltos_ia:
                     r["raw_db"] = mapa_raw_db.get(r["raw_marca"])
+                    candidato = next(
+                        (c for c in lote_cand if c["raw_marca"] == r["raw_marca"]), None
+                    )
+                    if candidato:
+                        r["mapeo_previo"] = dict(candidato.get("mapeo_previo") or {})
+                        r["motivos_revalidacion"] = list(candidato.get("motivos_revalidacion") or [])
                     r["norm_marca"] = str(r["norm_marca"]).strip().upper()
                     _registrar_decision(r)
 
@@ -797,6 +812,15 @@ class PipelineMarcas:
                                 "raw_marca": r["raw_marca"],
                                 "norm_marca": r["norm_marca"],
                                 "accion": r["accion"],
+                                "origen": r.get("origen", "GEMINI_IA"),
+                                "confianza": r.get("confianza", 0.0),
+                                "motivo": r.get("motivo", ""),
+                                "productos_afectados": r.get("productos_afectados", 0),
+                                "productos_unicos": r.get("productos_unicos", 0),
+                                "registros_analizados": r.get("registros_analizados", 0),
+                                "ejemplos": list(r.get("ejemplos") or []),
+                                "mapeo_previo": dict(r.get("mapeo_previo") or {}),
+                                "motivos_revalidacion": list(r.get("motivos_revalidacion") or []),
                             }
                         )
                         diccionario.registrar_nueva_regla(
@@ -1278,6 +1302,9 @@ class PipelineMarcas:
                 for dec in decisiones_lote:
                     raw_dec = str(dec.get("raw_marca") or "")
                     candidato = next((c for c in lote if c["raw_marca"] == raw_dec), None)
+                    if candidato:
+                        dec["mapeo_previo"] = dict(candidato.get("mapeo_previo") or {})
+                        dec["motivos_revalidacion"] = list(candidato.get("motivos_revalidacion") or [])
                     self._global_ia_decisions[raw_dec] = dec
                     if candidato:
                         if dec.get("origen") == "GEMINI_IA":
@@ -1469,6 +1496,15 @@ class PipelineMarcas:
                     "raw_marca": str(raw_global),
                     "norm_marca": "SIN MARCA" if accion_global == "SIN_MARCA" else norm_global,
                     "accion": accion_global,
+                    "origen": decision_global.get("origen", "GEMINI_IA"),
+                    "confianza": decision_global.get("confianza", 0.0),
+                    "motivo": decision_global.get("motivo", ""),
+                    "productos_afectados": decision_global.get("productos_afectados", 0),
+                    "productos_unicos": decision_global.get("productos_unicos", 0),
+                    "registros_analizados": decision_global.get("registros_analizados", 0),
+                    "ejemplos": list(decision_global.get("ejemplos") or []),
+                    "mapeo_previo": dict(decision_global.get("mapeo_previo") or {}),
+                    "motivos_revalidacion": list(decision_global.get("motivos_revalidacion") or []),
                 }
         reglas_totales = 0
         filas_1999_totales = defaultdict(int)
@@ -1567,7 +1603,8 @@ class PipelineMarcas:
             for regla in res_bloque.get("reglas_preparadas_mapeo_marcas", []):
                 raw_regla = str(regla.get("raw_marca") or "")
                 if raw_regla:
-                    reglas_preparadas_sesion[raw_regla] = dict(regla)
+                    propuesta = reglas_preparadas_sesion.setdefault(raw_regla, {})
+                    propuesta.update(dict(regla))
             errores_actualizacion_totales.extend(res_bloque["errores_actualizacion_supabase"])
             reglas_totales += res_bloque["reglas_upsert_mapeo_marcas"]
             filas_1997_totales += res_bloque["filas_actualizadas_1997"]

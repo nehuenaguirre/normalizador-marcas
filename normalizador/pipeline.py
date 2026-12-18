@@ -51,6 +51,9 @@ class PipelineMarcas:
         )
         self.ia = NormalizadorIAMarcas(self.pool, umbral_confianza=config.umbral_confianza)
         self.storage = StorageLocal(config.sqlite_path)
+        cache_vencida = self.storage.limpiar_cache_decisiones_ia()
+        if cache_vencida:
+            print(f"[CACHE GEMINI] Eliminadas {cache_vencida} decisiones vencidas.")
         self.estado_barrido_path = Path(config.sqlite_path).parent / "estado_barrido_completo.json"
         self._global_ia_decisions = {}
         self._global_revalidation_pending = set()
@@ -1158,6 +1161,12 @@ class PipelineMarcas:
             raise RuntimeError(
                 "APPLY bloqueado por seguridad: falta actualización individual por PK única de producto, auditoría por producto y rollback. No se realizó ninguna escritura en Supabase."
             )
+        if tamano_bloque <= 0:
+            raise ValueError("tamano_bloque debe ser mayor que cero.")
+        if pausa_seg < 0:
+            raise ValueError("pausa_seg no puede ser negativa.")
+        if tabla_objetivo not in ("ambas", "catalogo_completo", "productos_validos"):
+            raise ValueError(f"tabla_objetivo no válida: {tabla_objetivo!r}")
         self.config.validar_1999()
         corrida_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         modo_str = "APPLY (BARRIDO COMPLETO)" if apply else "DRY-RUN (BARRIDO COMPLETO)"

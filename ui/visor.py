@@ -569,6 +569,8 @@ class VisorMarcasApp:
                         f"Finalizado | Escaneados: {res['productos_escaneados']} | "
                         f"Gemini OK: {res['llamadas_gemini_ok']} | "
                         f"Reglas propuestas: {res.get('reglas_preparadas_mapeo_marcas', 0)} | "
+                        f"Caché Gemini: {res.get('cache_gemini_reutilizadas', 0)} reutilizadas / "
+                        f"{res.get('cache_gemini_misses', 0)} nuevas | "
                         f"Errores Supabase: {fallas} | CSV: {self.ultimo_csv} | "
                         f"Propuestas: {propuestas}",
                         nivel,

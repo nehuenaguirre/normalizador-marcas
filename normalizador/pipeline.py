@@ -803,7 +803,10 @@ class PipelineMarcas:
         # Los reportes se escriben primero y de forma atómica: aun si SQLite falla,
         # no queda una salida anterior aparentando ser la corrida recién ejecutada.
         rutas = self.storage.exportar_reportes(
-            decisiones, auditoria_productos=auditoria_productos, corrida_id=corrida_id
+            decisiones,
+            auditoria_productos=auditoria_productos,
+            corrida_id=corrida_id,
+            reglas_preparadas_mapeo_marcas=nuevas_reglas_mapeo,
         )
         error_auditoria_sqlite = ""
         try:
@@ -827,6 +830,8 @@ class PipelineMarcas:
             "errores_actualizacion_supabase": errores_actualizacion_supabase,
             "reporte_csv": str(rutas["csv"]),
             "reporte_json": str(rutas["json"]),
+            "reglas_propuestas_csv": str(rutas.get("reglas_propuestas_csv", "")),
+            "reglas_propuestas_json": str(rutas.get("reglas_propuestas_json", "")),
             "auditoria_productos_csv": str(rutas.get("auditoria_productos_csv", "")),
             "conflictos_ean_csv": str(rutas.get("conflictos_ean_csv", "")),
             "integridad_ean": integridad_ean,
@@ -914,6 +919,8 @@ class PipelineMarcas:
             "metricas_supabase": dict(self.repo.metricas),
             "reporte_csv": res_bloque["reporte_csv"],
             "reporte_json": res_bloque["reporte_json"],
+            "reglas_propuestas_csv": res_bloque.get("reglas_propuestas_csv", ""),
+            "reglas_propuestas_json": res_bloque.get("reglas_propuestas_json", ""),
             "auditoria_productos_csv": res_bloque.get("auditoria_productos_csv", ""),
             "conflictos_ean_csv": res_bloque.get("conflictos_ean_csv", ""),
             "integridad_ean": res_bloque.get("integridad_ean", {}),
@@ -1254,6 +1261,7 @@ class PipelineMarcas:
         self._emitir("kpis", dict(kpis))
 
         todas_decisiones_sesion: List[Dict[str, Any]] = []
+        reglas_preparadas_sesion: Dict[str, Dict[str, str]] = {}
         reglas_totales = 0
         filas_1999_totales = defaultdict(int)
         filas_1997_totales = 0
@@ -1348,6 +1356,10 @@ class PipelineMarcas:
             )
 
             todas_decisiones_sesion.extend(res_bloque["decisiones"])
+            for regla in res_bloque.get("reglas_preparadas_mapeo_marcas", []):
+                raw_regla = str(regla.get("raw_marca") or "")
+                if raw_regla:
+                    reglas_preparadas_sesion[raw_regla] = dict(regla)
             errores_actualizacion_totales.extend(res_bloque["errores_actualizacion_supabase"])
             reglas_totales += res_bloque["reglas_upsert_mapeo_marcas"]
             filas_1997_totales += res_bloque["filas_actualizadas_1997"]
@@ -1413,10 +1425,17 @@ class PipelineMarcas:
 
         if todas_decisiones_sesion:
             rutas = self.storage.exportar_reportes(
-                todas_decisiones_sesion, corrida_id=corrida_id
+                todas_decisiones_sesion,
+                corrida_id=corrida_id,
+                reglas_preparadas_mapeo_marcas=list(reglas_preparadas_sesion.values()),
             )
             ultimo_csv = str(rutas["csv"])
             ultimo_json = str(rutas["json"])
+            ultimo_reglas_csv = str(rutas.get("reglas_propuestas_csv", ""))
+            ultimo_reglas_json = str(rutas.get("reglas_propuestas_json", ""))
+        else:
+            ultimo_reglas_csv = str(Path(self.config.sqlite_path).parent / "reglas_propuestas_ultima_corrida.csv")
+            ultimo_reglas_json = str(Path(self.config.sqlite_path).parent / "reglas_propuestas_ultima_corrida.json")
 
         self._emitir("estado", {"texto": "Barrido completo finalizado / pausado.", "progreso": 100.0})
         resumen = {
@@ -1433,6 +1452,8 @@ class PipelineMarcas:
             "metricas_supabase": dict(self.repo.metricas),
             "reporte_csv": ultimo_csv,
             "reporte_json": ultimo_json,
+            "reglas_propuestas_csv": ultimo_reglas_csv,
+            "reglas_propuestas_json": ultimo_reglas_json,
         }
         self._emitir("fin_corrida", {"resumen": resumen})
         return resumen

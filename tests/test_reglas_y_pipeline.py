@@ -6,6 +6,7 @@ from unittest.mock import patch
 from contextlib import closing
 
 from core.config import Config, limpiar_url_env
+from core.gemini_pool import GeminiPool
 from core.storage_local import StorageLocal
 from core.supabase_repo import SupabaseRepo
 from normalizador.diccionario import DiccionarioMarcas
@@ -44,6 +45,14 @@ class FakeResponse:
 
 
 class TestReglasMarcas(unittest.TestCase):
+    def test_gemini_pool_no_recurre_a_modelo_retirado_si_no_hay_modelos(self):
+        pool = GeminiPool(api_keys=[], modelos=[])
+        self.assertEqual(
+            pool.modelos,
+            ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
+        )
+        self.assertNotIn("gemini-2.5-flash", pool.modelos)
+
     # PATCH_AUDITORIA_IDENTIDAD_V1
     def test_config_rechaza_credenciales_de_ejemplo(self):
         config = Config(

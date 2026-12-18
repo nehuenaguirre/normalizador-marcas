@@ -22,6 +22,7 @@ data/*.sqlite
 data/*.sqlite3
 data/estado_barrido_completo.json
 data/reporte_ultima_corrida.*
+data/reglas_propuestas_ultima_corrida.*
 data/auditoria_*
 data/conflictos_*
 logs/

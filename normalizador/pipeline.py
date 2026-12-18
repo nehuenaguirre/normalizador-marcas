@@ -1178,6 +1178,7 @@ class PipelineMarcas:
                 ).hexdigest(),
                 "tablas_consultadas": list(tablas),
                 "mapeo_previo": candidato["mapeo_previo"],
+                "motivos_revalidacion": list(candidato["motivos_revalidacion"]),
                 "productos_unicos": candidato["productos_unicos"],
                 "registros_analizados": candidato["registros_analizados"],
                 "ean_con_marcas_distintas": candidato["ean_con_marcas_distintas"],

@@ -1,0 +1,112 @@
+# Normalizador de marcas — Supabase 1999 + Gemini
+
+Herramienta local para analizar y normalizar marcas del catálogo. Lee productos y el diccionario `mapeo_marcas` de Supabase, reúne ejemplos y categorías, y usa Gemini para proponer decisiones conservadoras. El modo normal es **DRY-RUN**: genera reportes y no modifica productos ni reglas en Supabase.
+
+## Requisitos
+
+- Python 3.12 o 3.13.
+- Acceso al proyecto Supabase de la base 1999.
+- Una o más claves de Gemini para las corridas con IA.
+
+## Instalación en Windows (PowerShell)
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Editá `.env` y completá:
+- `SUPABASE_1999_URL`
+- `SUPABASE_1999_KEY`
+- `GEMINI_API_KEYS`
+
+Podés colocar varias claves Gemini separadas por coma. Nunca subas el archivo `.env` al repositorio ni compartas una clave `service_role`; debe permanecer únicamente en el entorno local/backend.
+
+## Verificar las conexiones
+
+```powershell
+python scripts/check_connections.py
+```
+
+La prueba consulta Supabase y envía una solicitud pequeña a Gemini por cada clave/modelo hasta encontrar uno disponible. No modifica datos. Para probar únicamente Supabase:
+
+```powershell
+python scripts/check_connections.py --solo-supabase
+```
+
+También existe `python main.py --probar-conexion`.
+
+## Ejecutar
+
+### Interfaz gráfica
+
+```powershell
+python main.py
+```
+
+El barrido completo aparece seleccionado por defecto. El modo continuo no se activa solo: debe seleccionarse expresamente.
+
+### Consola: barrido completo de una vez
+
+```powershell
+python main.py --dry-run
+```
+
+El CLI recorre toda la base por bloques y usa checkpoint para reanudar desde el último bloque confirmado. Para cambiar el tamaño de bloque:
+
+```powershell
+python main.py --dry-run --limite 1500
+```
+
+### Modo muestra (limitado)
+
+```powershell
+python main.py --dry-run --muestra --limite 3000
+```
+
+`--muestra` limita la lectura a la cantidad indicada por tabla. Es una opción explícita para pruebas acotadas.
+
+### Modo continuo
+
+```powershell
+python main.py --continuo
+```
+
+Al finalizar cada vuelta completa, espera 10 minutos, vuelve a cargar `mapeo_marcas` y reconstruye el contexto global para detectar marcas/productos nuevos. Se puede cambiar la pausa entre bloques:
+
+```powershell
+python main.py --continuo --pausa-bloques 2
+```
+
+## Qué revisa Gemini
+
+Además de marcas que todavía no tienen regla, el preanálisis global reevalúa:
+- reglas heredadas `SIN_MARCA` aplicadas a etiquetas que parecen comerciales;
+- colisiones de claves canónicas;
+- mapeos históricos donde el destino cambia la identidad textual de la marca (posibles alias, submarcas o confusiones con fabricantes);
+- campos marca que parecen contener texto de producto mezclado.
+
+Gemini recibe el destino anterior como antecedente, pero no debe asumir que es correcto. Cuando no hay evidencia suficiente, la decisión queda en `REVISAR`. Si Gemini no está disponible, las reglas históricas sospechosas tampoco se aceptan silenciosamente.
+
+Los reportes principales se guardan junto al archivo SQLite configurado en `sqlite_path`, dentro de `data/`: `reporte_ultima_corrida.csv`, `reporte_ultima_corrida.json` y reportes de auditoría por producto.
+
+## Importante: APPLY todavía bloqueado
+
+Las escrituras reales en productos siguen bloqueadas intencionalmente. Las tablas tienen claves diferentes:
+- `catalogo_completo`: PK `ean`.
+- `productos_validos`: PK compuesta `(store_url, product_id)`.
+
+El actualizador anterior agrupaba por marca/EAN y no respetaba esa identidad de producto, especialmente con EAN repetidos o vacíos en `productos_validos`. No ejecutes escrituras manuales basadas en esos métodos. Antes de habilitar APPLY hace falta implementar y probar actualización por PK, journal de cada cambio y rollback verificable.
+
+## Variables principales
+
+| Variable | Uso |
+|---|---|
+| `GEMINI_API_KEYS` | Claves Gemini separadas por coma |
+| `GEMINI_MODELS` | Orden de modelos Gemini |
+| `BATCH_SIZE_MARCAS` | Marcas por solicitud a Gemini |
+| `UMBRAL_CONFIANZA` | Umbral mínimo para normalizaciones |
+| `LIMITE_PRODUCTOS_POR_CORRIDA` | Tamaño de bloque predeterminado |
+| `SYNC_1997_ACTIVO` | Sincronización opcional con base 1997; desactivada por defecto |

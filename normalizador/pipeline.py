@@ -722,6 +722,30 @@ class PipelineMarcas:
             mapa_raw_db = {p["raw_marca"]: p["raw_db"] for p in pendientes_ia}
             rango_pct = (pct_fin - pct_inicio) * 0.55
 
+            gemini_suspendido = False
+
+            def registrar_fallback_muestra(candidatos, detalle_error: str) -> None:
+                for candidato in candidatos:
+                    raw_fallida = str(candidato["raw_marca"])
+                    _registrar_decision(
+                        {
+                            "raw_marca": raw_fallida,
+                            "raw_db": candidato.get("raw_db"),
+                            "norm_marca": raw_fallida.strip().upper(),
+                            "accion": "REVISAR",
+                            "origen": "FALLBACK_LOCAL",
+                            "confianza": 0.0,
+                            "motivo": (
+                                "No se pudo consultar Gemini en esta corrida; se conserva la marca original. "
+                                + detalle_error
+                            ),
+                            "productos_afectados": candidato["productos_afectados"],
+                            "productos_unicos": candidato["productos_unicos"],
+                            "registros_analizados": candidato["registros_analizados"],
+                            "ejemplos": candidato["ejemplos"],
+                        }
+                    )
+
             for idx_lote, i in enumerate(
                 range(0, len(pendientes_ia), self.config.batch_size_marcas), start=1
             ):
@@ -738,7 +762,25 @@ class PipelineMarcas:
                 )
 
                 lote_cand = pendientes_ia[i : i + self.config.batch_size_marcas]
-                resueltos_ia = self.ia.normalizar_lote(lote_cand)
+                if gemini_suspendido:
+                    registrar_fallback_muestra(
+                        lote_cand,
+                        "Gemini quedó suspendido tras fallar un lote anterior; se reintentará en otra corrida.",
+                    )
+                    continue
+                try:
+                    resueltos_ia = self.ia.normalizar_lote(lote_cand)
+                except Exception as exc_gemini:
+                    detalle = f"{type(exc_gemini).__name__}: {str(exc_gemini)[:220]}"
+                    gemini_suspendido = True
+                    self._log(
+                        f"[MUESTRA] Falló Gemini: {detalle}. "
+                        "Se suspenden las llamadas restantes y las marcas quedan en REVISAR.",
+                        "WARN",
+                    )
+                    registrar_fallback_muestra(lote_cand, detalle)
+                    continue
+
                 for r in resueltos_ia:
                     r["raw_db"] = mapa_raw_db.get(r["raw_marca"])
                     r["norm_marca"] = str(r["norm_marca"]).strip().upper()

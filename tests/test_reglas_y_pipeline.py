@@ -702,6 +702,49 @@ class TestReglasMarcas(unittest.TestCase):
             [{"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR"}],
         )
 
+    def test_preanalisis_revalida_reglas_sin_marca_y_colisiones_canonicas(self):
+        class PoolCapturador(FakePool):
+            def generar_json(self, prompt):
+                self.prompt = prompt
+                return self.respuesta
+
+        filas_ia = [
+            {"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR", "confianza": 0.97, "motivo": "Coincide con productos Aliver"},
+            {"raw_marca": "Gum", "norm_marca": "GÜM", "accion": "NORMALIZAR", "confianza": 0.96, "motivo": "Grafía comercial"},
+            {"raw_marca": "GUM", "norm_marca": "GUM", "accion": "NORMALIZAR", "confianza": 0.96, "motivo": "Grafía comercial"},
+        ]
+        pool = PoolCapturador(filas_ia)
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+        pipeline.config = Config(batch_size_marcas=35)
+        pipeline.pool = pool
+        pipeline.ia = NormalizadorIAMarcas(pool)
+        pipeline._global_ia_cache = {}
+        productos = [
+            {"marca": "ALIVER", "ean": "100", "nombre": "Crema Aliver", "cat1": "Belleza"},
+            {"marca": "Gum", "ean": "200", "nombre": "Chicle Gum", "cat1": "Almacén"},
+            {"marca": "GUM", "ean": "300", "nombre": "Hilo dental GUM", "cat1": "Higiene"},
+        ]
+
+        def leer_lote(tabla, cursor, cantidad):
+            return productos if not cursor else []
+
+        pipeline._leer_rango_tabla_1999 = leer_lote
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"},
+            {"raw_marca": "Gum", "norm_marca": "GÜM", "accion": "VALIDA"},
+            {"raw_marca": "GUM", "norm_marca": "GUM", "accion": "VALIDA"},
+        ])
+        pipeline._preanalizar_contexto_global(
+            ["catalogo_completo"], diccionario, solo_diccionario=False, corrida_id="test-global"
+        )
+
+        self.assertEqual(set(pipeline._global_ia_decisions), {"ALIVER", "Gum", "GUM"})
+        self.assertIn("mapeo_previo", pool.prompt)
+        self.assertIn("colisión entre reglas", pool.prompt)
+        self.assertIn("regla heredada SIN_MARCA", pool.prompt)
+
 if __name__ == "__main__":
     unittest.main()
 

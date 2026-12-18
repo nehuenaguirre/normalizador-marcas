@@ -53,7 +53,9 @@ jobs:
       - name: Restaurar estado local persistente
         uses: actions/cache@v4
         with:
-          path: data/
+          path: |
+            data/normalizador_marcas.db
+            data/estado_barrido_completo.json
           key: ${{ runner.os }}-normalizador-state-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-normalizador-state-${{ github.ref_name }}-

@@ -103,11 +103,11 @@ Cuando el modo local esté validado, el plan es:
 3. Ejecutar primero manualmente con `workflow_dispatch` y revisar los reportes publicados como artifact.
 4. Solo después de validar varias corridas manuales, habilitar un horario en el bloque comentado.
 
-Cada futura ejecución de Actions hará **una sola vuelta completa** en DRY-RUN y finalizará; el schedule iniciará la siguiente. No se usará `--continuo` dentro de un runner, porque mantendría el job ocupado durante horas. La plantilla conserva `data/` mediante GitHub Actions cache, incluyendo SQLite, decisiones Gemini y checkpoint. No incluye `--apply`, ni permisos para escribir en el repositorio.
+Cada futura ejecución de Actions hará **una sola vuelta completa** en DRY-RUN y finalizará; el schedule iniciará la siguiente. No se usará `--continuo` dentro de un runner, porque mantendría el job ocupado durante horas. La plantilla conserva únicamente el SQLite local (`data/normalizador_marcas.db`) y el checkpoint (`data/estado_barrido_completo.json`); los CSV/JSON se publican aparte como artifacts para no arrastrar reportes grandes entre ejecuciones. No incluye `--apply`, ni permisos para escribir en el repositorio.
 
 El workflow `.github/workflows/tests.yml` sí está activo para probar cambios de código en los pull requests; no ejecuta el normalizador ni consulta Supabase/Gemini.
 
-La caché de GitHub Actions conserva `data/` entre futuras ejecuciones: SQLite permite reutilizar decisiones Gemini y el checkpoint permite reanudar bloques. La plantilla futura ejecuta una vuelta finita por job, publica los reportes como artifact y nunca activa `APPLY`. No se debe programar hasta revisar manualmente resultados, consumo de Gemini y tiempos reales de una corrida.
+La caché de GitHub Actions conserva solo SQLite y checkpoint entre futuras ejecuciones: SQLite permite reutilizar decisiones Gemini y el checkpoint permite reanudar bloques. Los reportes CSV/JSON se publican como artifacts del job y no quedan en la caché persistente. La plantilla futura ejecuta una vuelta finita por job y nunca activa `APPLY`. No se debe programar hasta revisar manualmente resultados, consumo de Gemini y tiempos reales de una corrida.
 
 ## Qué revisa Gemini
 

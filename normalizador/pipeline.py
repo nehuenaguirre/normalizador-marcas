@@ -1129,10 +1129,42 @@ class PipelineMarcas:
         if pendientes_ia and not solo_diccionario and self.pool.disponible:
             tam = max(1, int(self.config.batch_size_marcas))
             total_lotes = (len(pendientes_ia) + tam - 1) // tam
+            gemini_suspendido = False
+
+            def registrar_fallback_gemini(lote_fallido, detalle_error: str) -> None:
+                for candidato in lote_fallido:
+                    raw_fallida = str(candidato["raw_marca"])
+                    decision_fallback = {
+                        "raw_marca": raw_fallida,
+                        "norm_marca": raw_fallida.strip().upper(),
+                        "accion": "REVISAR",
+                        "origen": "FALLBACK_LOCAL",
+                        "confianza": 0.0,
+                        "motivo": (
+                            "No se pudo consultar Gemini en esta corrida; se conserva la marca original. "
+                            + detalle_error
+                        ),
+                        "productos_afectados": int(candidato.get("productos_afectados", 0)),
+                        "productos_unicos": int(candidato.get("productos_unicos", 0)),
+                        "registros_analizados": int(candidato.get("registros_analizados", 0)),
+                        "ejemplos": candidato.get("ejemplos", []),
+                    }
+                    self._global_ia_decisions[raw_fallida] = decision_fallback
+                    self._global_revalidation_pending.add(raw_fallida)
+                    diccionario.registrar_nueva_regla(
+                        raw_fallida, raw_fallida.strip().upper(), "REVISAR"
+                    )
+
             for idx in range(0, len(pendientes_ia), tam):
                 if self.cancel_event.is_set():
                     raise RuntimeError("Preanálisis global cancelado durante Gemini.")
                 lote = pendientes_ia[idx:idx + tam]
+                if gemini_suspendido:
+                    registrar_fallback_gemini(
+                        lote,
+                        "Gemini quedó suspendido tras fallar un lote anterior; se reintentará en otra corrida.",
+                    )
+                    continue
                 self._log(
                     f"[GLOBAL] Gemini: lote {idx // tam + 1}/{total_lotes}, "
                     f"{len(lote)} marcas nuevas/revalidadas."
@@ -1141,33 +1173,13 @@ class PipelineMarcas:
                     decisiones_lote = self.ia.normalizar_lote(lote)
                 except Exception as exc_gemini:
                     detalle = f"{type(exc_gemini).__name__}: {str(exc_gemini)[:220]}"
+                    gemini_suspendido = True
                     self._log(
                         f"[GLOBAL] Falló Gemini en este lote: {detalle}. "
-                        "Las marcas se dejan en REVISAR y se reintentarán en otra corrida.",
+                        "Se suspenden las llamadas restantes de esta corrida; las marcas quedan en REVISAR.",
                         "WARN",
                     )
-                    for candidato in lote:
-                        raw_fallida = str(candidato["raw_marca"])
-                        decision_fallback = {
-                            "raw_marca": raw_fallida,
-                            "norm_marca": raw_fallida.strip().upper(),
-                            "accion": "REVISAR",
-                            "origen": "FALLBACK_LOCAL",
-                            "confianza": 0.0,
-                            "motivo": (
-                                "No se pudo consultar Gemini en esta corrida; se conserva la marca original. "
-                                + detalle
-                            ),
-                            "productos_afectados": int(candidato.get("productos_afectados", 0)),
-                            "productos_unicos": int(candidato.get("productos_unicos", 0)),
-                            "registros_analizados": int(candidato.get("registros_analizados", 0)),
-                            "ejemplos": candidato.get("ejemplos", []),
-                        }
-                        self._global_ia_decisions[raw_fallida] = decision_fallback
-                        self._global_revalidation_pending.add(raw_fallida)
-                        diccionario.registrar_nueva_regla(
-                            raw_fallida, raw_fallida.strip().upper(), "REVISAR"
-                        )
+                    registrar_fallback_gemini(lote, detalle)
                     continue
 
                 for dec in decisiones_lote:

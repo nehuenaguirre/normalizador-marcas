@@ -80,6 +80,20 @@ Al finalizar cada vuelta completa, espera 10 minutos, vuelve a cargar `mapeo_mar
 python main.py --continuo --pausa-bloques 2
 ```
 
+## Preparación futura para GitHub Actions (todavía inactiva)
+
+La plantilla está guardada en `docs/github-actions/normalizador-dry-run.yml.example`. **No es un workflow activo**: la extensión `.example` impide que GitHub Actions la ejecute y no hay ningún schedule configurado en el repositorio.
+
+Cuando el modo local esté validado, el plan es:
+1. Renombrar/copiar la plantilla a `.github/workflows/normalizador-dry-run.yml`.
+2. Cargar como *Repository secrets* `SUPABASE_1999_URL`, `SUPABASE_1999_KEY` y `GEMINI_API_KEYS`.
+3. Ejecutar primero manualmente con `workflow_dispatch` y revisar los reportes publicados como artifact.
+4. Solo después de validar varias corridas manuales, habilitar un horario en el bloque comentado.
+
+Cada futura ejecución de Actions hará **una sola vuelta completa** en DRY-RUN y finalizará; el schedule iniciará la siguiente. No se usará `--continuo` dentro de un runner, porque mantendría el job ocupado durante horas. La plantilla conserva `data/` mediante GitHub Actions cache, incluyendo SQLite, decisiones Gemini y checkpoint. No incluye `--apply`, ni permisos para escribir en el repositorio.
+
+El workflow `.github/workflows/tests.yml` sí está activo para probar cambios de código en los pull requests; no ejecuta el normalizador ni consulta Supabase/Gemini.
+
 ## Qué revisa Gemini
 
 Además de marcas que todavía no tienen regla, el preanálisis global reevalúa:

@@ -53,6 +53,7 @@ class PipelineMarcas:
         self.storage = StorageLocal(config.sqlite_path)
         self.estado_barrido_path = Path(config.sqlite_path).parent / "estado_barrido_completo.json"
         self._global_ia_decisions = {}
+        self._global_revalidation_pending = set()
         self._global_generic_decisions = {}
         self._global_conflictos_ean = {}
         self._global_ean_counts_by_table = {}
@@ -477,6 +478,29 @@ class PipelineMarcas:
                 hit = diccionario.buscar_en_diccionario(raw_clave)
                 if hit:
                     meta_global = getattr(self, "_global_ia_decisions", {}).get(raw_clave)
+                    if (
+                        raw_clave in getattr(self, "_global_revalidation_pending", set())
+                        and not meta_global
+                    ):
+                        _registrar_decision(
+                            {
+                                "raw_marca": raw_clave,
+                                "raw_db": info["raw_db"],
+                                "norm_marca": raw_clave.strip().upper(),
+                                "accion": "REVISAR",
+                                "origen": "DICCIONARIO_1999",
+                                "confianza": 0.0,
+                                "motivo": (
+                                    "Regla histórica sospechosa sin revalidar: Gemini no está disponible "
+                                    "o se ejecutó en modo solo-diccionario. Se conserva la marca original."
+                                ),
+                                "productos_afectados": info["productos_afectados"],
+                                "productos_unicos": info["productos_unicos"],
+                                "registros_analizados": info["registros_analizados"],
+                                "ejemplos": info["ejemplos"],
+                            }
+                        )
+                        continue
                     regla_decision = meta_global or hit
                     accion_dic = str(regla_decision.get("accion", "REVISAR")).upper()
                     norm_upper = str(regla_decision.get("norm_marca") or hit.get("norm_marca") or raw_clave).strip().upper()
@@ -895,6 +919,7 @@ class PipelineMarcas:
         import hashlib
         import json
         self._global_ia_decisions = {}
+        self._global_revalidation_pending = set()
         self._global_generic_decisions = {}
         self._global_conflictos_ean = {}
         self._global_ean_counts_by_table = {t: {} for t in tablas}
@@ -1028,9 +1053,13 @@ class PipelineMarcas:
                         raw_dec, dec["norm_marca"], dec["accion"]
                     )
         elif pendientes_ia:
+            self._global_revalidation_pending.update(
+                str(c["raw_marca"]) for c in pendientes_ia
+            )
             self._log(
                 f"[GLOBAL] {len(pendientes_ia)} marcas nuevas/reglas sospechosas "
-                "quedan sin Gemini y se conservan sin cambios.",
+                "quedan sin Gemini y se conservan sin cambios; las reglas históricas sospechosas "
+                "se marcarán REVISAR, sin aplicar su destino previo.",
                 "WARN",
             )
 

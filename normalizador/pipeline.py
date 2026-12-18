@@ -1113,12 +1113,15 @@ class PipelineMarcas:
                 if decision_cache:
                     self._global_ia_cache[candidato["_cache_key"]] = dict(decision_cache)
             if decision_cache:
+                self._global_ia_cache_hits = int(getattr(self, "_global_ia_cache_hits", 0)) + 1
                 decision = dict(decision_cache)
                 self._global_ia_decisions[raw_s] = decision
                 diccionario.registrar_nueva_regla(
                     raw_s, decision["norm_marca"], decision["accion"]
                 )
             else:
+                if not solo_diccionario:
+                    self._global_ia_cache_misses = int(getattr(self, "_global_ia_cache_misses", 0)) + 1
                 pendientes_ia.append(candidato)
 
         if pendientes_ia and not solo_diccionario and self.pool.disponible:
@@ -1525,6 +1528,8 @@ class PipelineMarcas:
             "marcas_distintas": len(todas_decisiones_sesion),
             "reglas_upsert_mapeo_marcas": reglas_totales,
             "reglas_preparadas_mapeo_marcas": len(reglas_preparadas_sesion),
+            "cache_gemini_reutilizadas": int(getattr(self, "_global_ia_cache_hits", 0)),
+            "cache_gemini_misses": int(getattr(self, "_global_ia_cache_misses", 0)),
             "filas_actualizadas_1999": dict(filas_1999_totales),
             "filas_actualizadas_1997": filas_1997_totales,
             "llamadas_gemini_ok": self.pool.llamadas_exitosas,

@@ -1065,7 +1065,7 @@ class PipelineMarcas:
             pendientes.append(candidato)
             decision_cache = None if solo_diccionario else self._global_ia_cache.get(candidato["_cache_key"])
             if decision_cache is None and not solo_diccionario:
-                getter = getattr(self.storage, "obtener_decision_ia", None)
+                getter = getattr(getattr(self, "storage", None), "obtener_decision_ia", None)
                 if callable(getter):
                     try:
                         decision_cache = getter(candidato["_cache_key"], raw_marca=raw_s)
@@ -1102,7 +1102,7 @@ class PipelineMarcas:
                     self._global_ia_decisions[raw_dec] = dec
                     if candidato:
                         self._global_ia_cache[candidato["_cache_key"]] = dict(dec)
-                        saver = getattr(self.storage, "guardar_decision_ia", None)
+                        saver = getattr(getattr(self, "storage", None), "guardar_decision_ia", None)
                         if callable(saver):
                             try:
                                 saver(candidato["_cache_key"], raw_dec, dec, ttl_dias=30)

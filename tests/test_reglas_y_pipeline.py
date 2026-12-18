@@ -999,17 +999,27 @@ class TestReglasMarcas(unittest.TestCase):
 
     def test_error_de_gemini_deja_marcas_en_revisar_y_no_aborta_barrido(self):
         class PoolConError(FakePool):
+            def __init__(self):
+                super().__init__([])
+                self.llamadas = 0
+
             def generar_json(self, prompt):
+                self.llamadas += 1
                 raise RuntimeError("429 quota exceeded")
 
         productos = [
-            {"marca": "ALIVER", "ean": "100", "nombre": "Crema Aliver", "cat1": "Belleza"}
+            {"marca": "ALIVER", "ean": "100", "nombre": "Crema Aliver", "cat1": "Belleza"},
+            {"marca": "MARCA A", "ean": "101", "nombre": "Producto Marca A", "cat1": "Higiene"},
+            {"marca": "MARCA B", "ean": "102", "nombre": "Producto Marca B", "cat1": "Higiene"},
+            {"marca": "MARCA C", "ean": "103", "nombre": "Producto Marca C", "cat1": "Higiene"},
+            {"marca": "MARCA D", "ean": "104", "nombre": "Producto Marca D", "cat1": "Higiene"},
+            {"marca": "MARCA E", "ean": "105", "nombre": "Producto Marca E", "cat1": "Higiene"},
         ]
-        pool = PoolConError([])
+        pool = PoolConError()
         pipeline = PipelineMarcas.__new__(PipelineMarcas)
         pipeline.cancel_event = threading.Event()
         pipeline.on_evento = None
-        pipeline.config = Config(batch_size_marcas=35)
+        pipeline.config = Config(batch_size_marcas=5)
         pipeline.pool = pool
         pipeline.ia = NormalizadorIAMarcas(pool)
         pipeline._global_ia_cache = {}
@@ -1030,7 +1040,15 @@ class TestReglasMarcas(unittest.TestCase):
 
         self.assertEqual(pipeline._global_ia_decisions["ALIVER"]["accion"], "REVISAR")
         self.assertEqual(pipeline._global_ia_decisions["ALIVER"]["origen"], "FALLBACK_LOCAL")
-        self.assertIn("ALIVER", pipeline._global_revalidation_pending)
+        self.assertEqual(
+            set(pipeline._global_ia_decisions),
+            {"ALIVER", "MARCA A", "MARCA B", "MARCA C", "MARCA D", "MARCA E"},
+        )
+        self.assertEqual(pool.llamadas, 1)
+        self.assertEqual(
+            pipeline._global_revalidation_pending,
+            {"ALIVER", "MARCA A", "MARCA B", "MARCA C", "MARCA D", "MARCA E"},
+        )
 
         resultado = pipeline._resolver_productos(
             productos=productos,

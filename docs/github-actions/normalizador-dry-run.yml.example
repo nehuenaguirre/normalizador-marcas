@@ -1,0 +1,103 @@
+# PLANTILLA INACTIVA.
+# Este archivo termina en .example y GitHub Actions NO lo ejecuta.
+# Cuando el proceso local esté validado, copiar/renombrar a:
+# .github/workflows/normalizador-dry-run.yml
+#
+# La primera activación queda solo manual (workflow_dispatch).
+# No habilitar schedule ni --continuo hasta validar resultados, consumo Gemini y estado.
+name: normalizador-dry-run
+
+on:
+  workflow_dispatch:
+
+# Para un ciclo recurrente futuro, descomentá un horario prudente luego de aprobar
+# varias corridas manuales en GitHub. Cada ejecución hace UNA vuelta y termina;
+# el schedule inicia la próxima corrida, evitando un runner ocupado indefinidamente.
+#
+#  schedule:
+#    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: normalizador-dry-run-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  analizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      SUPABASE_1999_URL: ${{ secrets.SUPABASE_1999_URL }}
+      SUPABASE_1999_KEY: ${{ secrets.SUPABASE_1999_KEY }}
+      GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+      GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+      BATCH_SIZE_MARCAS: "35"
+      UMBRAL_CONFIANZA: "0.82"
+      LIMITE_PRODUCTOS_POR_CORRIDA: "2000"
+      SYNC_1997_ACTIVO: "false"
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # Conserva SQLite, caché Gemini y checkpoint entre ejecuciones.
+      # El identificador único crea una nueva versión del caché al terminar cada job.
+      - name: Restaurar estado local persistente
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/normalizador_marcas.db
+            data/estado_barrido_completo.json
+          key: ${{ runner.os }}-normalizador-state-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-normalizador-state-${{ github.ref_name }}-
+
+      - name: Validar secretos obligatorios
+        shell: bash
+        run: |
+          test -n "$SUPABASE_1999_URL" || { echo "::error::Falta el secreto SUPABASE_1999_URL"; exit 1; }
+          test -n "$SUPABASE_1999_KEY" || { echo "::error::Falta el secreto SUPABASE_1999_KEY"; exit 1; }
+          test -n "$GEMINI_API_KEYS" || { echo "::error::Falta el secreto GEMINI_API_KEYS"; exit 1; }
+
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements.txt
+
+      - name: Probar Supabase y Gemini
+        run: python scripts/check_connections.py
+
+      # Evita volver a publicar reportes viejos si la corrida falla antes de exportar nuevos.
+      - name: Limpiar reportes de corridas anteriores
+        shell: bash
+        run: |
+          rm -f data/reporte_ultima_corrida.csv data/reporte_ultima_corrida.json
+          rm -f data/reglas_propuestas_ultima_corrida.csv data/reglas_propuestas_ultima_corrida.json
+          rm -f data/auditoria_productos_*.csv data/conflictos_ean_*.csv
+
+      # Una sola vuelta completa en DRY-RUN. Nunca usar --apply.
+      # El modo programado no debe ejecutar --continuo: cada workflow es una corrida finita.
+      - name: Analizar catálogo completo sin escribir en Supabase
+        run: python main.py --dry-run --barrido-completo
+
+      - name: Publicar reportes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: normalizador-reportes-${{ github.run_number }}
+          path: |
+            data/reporte_ultima_corrida.csv
+            data/reporte_ultima_corrida.json
+            data/reglas_propuestas_ultima_corrida.csv
+            data/reglas_propuestas_ultima_corrida.json
+            data/auditoria_productos_*.csv
+            data/conflictos_ean_*.csv
+            data/estado_barrido_completo.json
+          if-no-files-found: warn
+          retention-days: 30

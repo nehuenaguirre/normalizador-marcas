@@ -177,7 +177,8 @@ class VisorMarcasApp:
         barrido_bar = ttk.Frame(ctrl, style="Card.TFrame")
         barrido_bar.grid(row=1, column=0, columnspan=11, sticky="we", pady=(10, 0))
 
-        self.var_barrido_completo = tk.BooleanVar(value=False)
+        # El uso normal debe cubrir la base completa; el modo muestra siempre DRY-RUN.
+        self.var_barrido_completo = tk.BooleanVar(value=True)
         chk_barrido = tk.Checkbutton(
             barrido_bar,
             text="Barrer TODA la base por bloques (guarda offset y reanuda)",
@@ -333,8 +334,15 @@ class VisorMarcasApp:
     def _actualizar_texto_progreso_guardado(self, estado: Dict[str, Any] = None) -> None:
         if estado is None:
             pipe = PipelineMarcas(self.config)
-            estado = pipe.cargar_estado_barrido()
-        tablas = ["catalogo_completo", "productos_validos"]
+            try:
+                estado = pipe.cargar_estado_barrido()
+            except RuntimeError as exc:
+                self.lbl_progreso_guardado.configure(
+                    text="Checkpoint inválido: usa Reiniciar Offset para comenzar desde cero."
+                )
+                self._agregar_log(str(exc), "WARN")
+                return
+        tablas = estado.get("tablas_barrido") or ["catalogo_completo", "productos_validos"]
         t_idx = int(estado.get("tabla_idx", 0))
         t_nom = tablas[t_idx] if t_idx < len(tablas) else "COMPLETADO"
         offset = int(estado.get("offset", 0))
@@ -346,12 +354,21 @@ class VisorMarcasApp:
     def _reiniciar_offset_barrido(self) -> None:
         if self.en_ejecucion:
             return
+        tabla_seleccionada = self.var_tabla.get()
+        descripcion_tabla = (
+            "catalogo_completo y productos_validos"
+            if tabla_seleccionada == "ambas" else tabla_seleccionada
+        )
         if messagebox.askyesno(
             "Reiniciar progreso",
-            "¿Querés volver el cursor del barrido completo a catalogo_completo offset 0?",
+            f"¿Querés reiniciar el checkpoint de {descripcion_tabla} y comenzar desde el primer registro?",
         ):
             pipe = PipelineMarcas(self.config)
-            est = pipe.reiniciar_estado_barrido()
+            tablas = (
+                ["catalogo_completo", "productos_validos"]
+                if tabla_seleccionada == "ambas" else [tabla_seleccionada]
+            )
+            est = pipe.reiniciar_estado_barrido(tablas)
             self._actualizar_texto_progreso_guardado(est)
             self._agregar_log("Progreso del barrido reiniciado a offset 0.", "INFO")
 
@@ -563,10 +580,15 @@ class VisorMarcasApp:
                     self.ultimo_csv = res.get("reporte_csv", "")
                     fallas = int(res.get("errores_actualizacion_supabase_total", 0))
                     nivel = "ERROR" if fallas else "OK"
+                    propuestas = res.get("reglas_propuestas_csv", "")
                     self._agregar_log(
                         f"Finalizado | Escaneados: {res['productos_escaneados']} | "
                         f"Gemini OK: {res['llamadas_gemini_ok']} | "
-                        f"Errores Supabase: {fallas} | CSV: {self.ultimo_csv}",
+                        f"Reglas propuestas: {res.get('reglas_preparadas_mapeo_marcas', 0)} | "
+                        f"Caché Gemini: {res.get('cache_gemini_reutilizadas', 0)} reutilizadas / "
+                        f"{res.get('cache_gemini_misses', 0)} nuevas | "
+                        f"Errores Supabase: {fallas} | CSV: {self.ultimo_csv} | "
+                        f"Propuestas: {propuestas}",
                         nivel,
                     )
                 elif tipo == "error":

@@ -44,6 +44,8 @@ class NormalizadorIAMarcas:
     """Resuelve lotes con Gemini; toda decisión de alto impacto queda conservadora."""
 
     ACCIONES_VALIDAS = {"NORMALIZAR", "SIN_MARCA", "REVISAR"}
+    # Incrementar si cambian el criterio del prompt o el esquema de contexto/decisión cacheado.
+    VERSION_PROMPT = "marca-contexto-v3"
 
     def __init__(self, gemini_pool: GeminiPool, umbral_confianza: float = 0.82):
         self.pool = gemini_pool
@@ -63,6 +65,8 @@ class NormalizadorIAMarcas:
                 "distribucion_categorias": c.get("distribucion_categorias", [])[:10],
                 "ean_con_marcas_distintas": int(c.get("ean_con_marcas_distintas", 0)),
                 "ean_unicos": int(c.get("ean_unicos", c.get("productos_unicos", 0))),
+                "mapeo_previo": c.get("mapeo_previo"),
+                "motivos_revalidacion": c.get("motivos_revalidacion", []),
             }
             for c in candidatos
         ]
@@ -81,7 +85,9 @@ class NormalizadorIAMarcas:
             "8. Una colisión de EAN es una señal para investigar esos registros, no una prueba de que toda una marca sea incorrecta.\n"
             "9. La ausencia de la marca en el título NO demuestra que el campo marca sea incorrecto.\n"
             "10. Corrige errores ortográficos pequeños solo si la identidad es inequívoca; no sustituyas marca por fabricante, matriz, distribuidor o competidor.\n"
-            f"11. Si tienes dudas reales, devuelve confianza por debajo de {self.umbral_confianza}.\n\n"
+            "11. Si recibes mapeo_previo, trátalo como una decisión histórica no verificada: vuelve a evaluar la marca desde los productos y categorías, sin asumir que el destino previo es correcto.\n"
+            "12. Si se informa motivos_revalidacion, investiga específicamente ese riesgo; conserva la regla anterior solo si la evidencia del catálogo la respalda. Si no alcanza, usa REVISAR.\n"
+            f"13. Si tienes dudas reales, devuelve confianza por debajo de {self.umbral_confianza}.\n\n"
             "Responde ÚNICAMENTE con un array JSON válido. Cada objeto debe tener exactamente:\n"
             '- "raw_marca": string idéntico al recibido\n'
             '- "norm_marca": string en MAYÚSCULAS\n'

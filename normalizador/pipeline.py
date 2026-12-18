@@ -51,8 +51,12 @@ class PipelineMarcas:
         )
         self.ia = NormalizadorIAMarcas(self.pool, umbral_confianza=config.umbral_confianza)
         self.storage = StorageLocal(config.sqlite_path)
+        cache_vencida = self.storage.limpiar_cache_decisiones_ia()
+        if cache_vencida:
+            print(f"[CACHE GEMINI] Eliminadas {cache_vencida} decisiones vencidas.")
         self.estado_barrido_path = Path(config.sqlite_path).parent / "estado_barrido_completo.json"
         self._global_ia_decisions = {}
+        self._global_revalidation_pending = set()
         self._global_generic_decisions = {}
         self._global_conflictos_ean = {}
         self._global_ean_counts_by_table = {}
@@ -65,44 +69,85 @@ class PipelineMarcas:
         print(msg)
         self._emitir("log", {"mensaje": msg, "nivel": nivel})
 
-    def cargar_estado_barrido(self) -> Dict[str, Any]:
-        if self.estado_barrido_path.exists():
-            try:
-                data = json.loads(self.estado_barrido_path.read_text(encoding="utf-8"))
-                data.setdefault("ultimo_ean", "")
-                return data
-            except Exception:
-                pass
+    def _identidad_barrido(self, tablas: List[str]) -> str:
+        import hashlib
+        url = str(getattr(self.config, "supabase_1999_url", "") or "").strip().rstrip("/")
+        base = json.dumps(
+            {"url": url, "tablas": list(tablas), "cursor_version": 2},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        return hashlib.sha256(base.encode("utf-8")).hexdigest()
+
+    def _nuevo_estado_barrido(
+        self,
+        tablas: Optional[List[str]] = None,
+        conservar: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        previo = conservar or {}
+        tablas = list(tablas or ["catalogo_completo", "productos_validos"])
         return {
+            "version": 2,
+            "identidad_barrido": self._identidad_barrido(tablas),
+            "tablas_barrido": tablas,
             "tabla_idx": 0,
             "offset": 0,
             "ultimo_ean": "",
-            "vueltas_completadas": 0,
-            "total_productos_leidos": 0,
-            "total_filas_actualizadas_1999": 0,
-            "total_reglas_nuevas": 0,
-            "ultima_actualizacion": None,
+            "vueltas_completadas": int(previo.get("vueltas_completadas", 0) or 0),
+            "total_productos_leidos": int(previo.get("total_productos_leidos", 0) or 0),
+            "total_filas_actualizadas_1999": int(previo.get("total_filas_actualizadas_1999", 0) or 0),
+            "total_reglas_nuevas": int(previo.get("total_reglas_nuevas", 0) or 0),
+            "ultima_actualizacion": previo.get("ultima_actualizacion"),
         }
+
+    def cargar_estado_barrido(self) -> Dict[str, Any]:
+        if not self.estado_barrido_path.exists():
+            return self._nuevo_estado_barrido()
+        try:
+            data = json.loads(self.estado_barrido_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise RuntimeError(
+                f"El checkpoint de barrido está dañado: {self.estado_barrido_path}. "
+                "No se reinició automáticamente para evitar perder el progreso; renombrá el archivo para iniciar desde cero."
+            ) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                f"Formato de checkpoint inválido en {self.estado_barrido_path}; se requiere un objeto JSON."
+            )
+        try:
+            data["tabla_idx"] = int(data.get("tabla_idx", 0))
+            data["offset"] = int(data.get("offset", 0))
+            if data["tabla_idx"] < 0 or data["offset"] < 0:
+                raise ValueError("valores negativos")
+            data.setdefault("ultimo_ean", "")
+            if not isinstance(data["ultimo_ean"], str):
+                raise ValueError("cursor no textual")
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"Los campos del checkpoint son inválidos en {self.estado_barrido_path}; no se avanzó el cursor."
+            ) from exc
+        return data
 
     def guardar_estado_barrido(self, estado: Dict[str, Any]) -> None:
         self.estado_barrido_path.parent.mkdir(parents=True, exist_ok=True)
         estado["ultima_actualizacion"] = datetime.now(timezone.utc).isoformat()
-        self.estado_barrido_path.write_text(
-            json.dumps(estado, ensure_ascii=False, indent=2), encoding="utf-8"
+        temporal = self.estado_barrido_path.with_name(
+            self.estado_barrido_path.name + ".tmp"
         )
+        try:
+            temporal.write_text(
+                json.dumps(estado, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            temporal.replace(self.estado_barrido_path)
+        finally:
+            if temporal.exists():
+                temporal.unlink(missing_ok=True)
         self._emitir("progreso_barrido", dict(estado))
 
-    def reiniciar_estado_barrido(self) -> Dict[str, Any]:
-        estado = {
-            "tabla_idx": 0,
-            "offset": 0,
-            "ultimo_ean": "",
-            "vueltas_completadas": 0,
-            "total_productos_leidos": 0,
-            "total_filas_actualizadas_1999": 0,
-            "total_reglas_nuevas": 0,
-            "ultima_actualizacion": None,
-        }
+    def reiniciar_estado_barrido(
+        self, tablas: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        estado = self._nuevo_estado_barrido(tablas)
         self.guardar_estado_barrido(estado)
         return estado
 
@@ -419,7 +464,7 @@ class PipelineMarcas:
 
         decisiones: List[Dict[str, Any]] = []
         pendientes_ia: List[Dict[str, Any]] = []
-        nuevas_reglas_mapeo: List[Dict[str, str]] = []
+        nuevas_reglas_mapeo: List[Dict[str, Any]] = []
         errores_actualizacion_supabase: List[Dict[str, str]] = []
 
         def _registrar_decision(dec: Dict[str, Any]) -> None:
@@ -476,8 +521,83 @@ class PipelineMarcas:
             if not es_basura:
                 hit = diccionario.buscar_en_diccionario(raw_clave)
                 if hit:
-                    accion_dic = str(hit.get("accion", "REVISAR")).upper()
-                    norm_upper = hit["norm_marca"].strip().upper()
+                    meta_global = getattr(self, "_global_ia_decisions", {}).get(raw_clave)
+                    if (
+                        raw_clave in getattr(self, "_global_revalidation_pending", set())
+                        and not meta_global
+                    ):
+                        _registrar_decision(
+                            {
+                                "raw_marca": raw_clave,
+                                "raw_db": info["raw_db"],
+                                "norm_marca": raw_clave.strip().upper(),
+                                "accion": "REVISAR",
+                                "origen": "FALLBACK_LOCAL",
+                                "confianza": 0.0,
+                                "motivo": (
+                                    "Regla histórica sospechosa sin revalidar: Gemini no está disponible "
+                                    "o falló en esta corrida. Se conserva la marca original."
+                                ),
+                                "productos_afectados": info["productos_afectados"],
+                                "productos_unicos": info["productos_unicos"],
+                                "registros_analizados": info["registros_analizados"],
+                                "ejemplos": info["ejemplos"],
+                            }
+                        )
+                        continue
+
+                    # El modo muestra también da a Gemini la oportunidad de corregir
+                    # reglas sospechosas con el contexto limitado que se leyó.
+                    if not meta_global:
+                        motivos = self._motivos_revalidacion_regla(
+                            raw_clave,
+                            hit,
+                            bool(
+                                clave_canonica_busqueda(raw_clave)
+                                and clave_canonica_busqueda(raw_clave) in diccionario.conflictos_clave
+                            ),
+                        )
+                        if motivos:
+                            pool = getattr(self, "pool", None)
+                            ia = getattr(self, "ia", None)
+                            if (
+                                not solo_diccionario
+                                and pool is not None
+                                and getattr(pool, "disponible", False)
+                                and ia is not None
+                            ):
+                                candidato = dict(info)
+                                candidato["mapeo_previo"] = {
+                                    "norm_marca": str(hit.get("norm_marca") or ""),
+                                    "accion": str(hit.get("accion") or ""),
+                                }
+                                candidato["motivos_revalidacion"] = motivos
+                                pendientes_ia.append(candidato)
+                            else:
+                                _registrar_decision(
+                                    {
+                                        "raw_marca": raw_clave,
+                                        "raw_db": info["raw_db"],
+                                        "norm_marca": raw_clave.strip().upper(),
+                                        "accion": "REVISAR",
+                                        "origen": "FALLBACK_LOCAL",
+                                        "confianza": 0.0,
+                                        "motivo": (
+                                            "Regla histórica sospechosa sin Gemini disponible o en modo "
+                                            "solo-diccionario; se conserva la marca original. "
+                                            + "; ".join(motivos)
+                                        ),
+                                        "productos_afectados": info["productos_afectados"],
+                                        "productos_unicos": info["productos_unicos"],
+                                        "registros_analizados": info["registros_analizados"],
+                                        "ejemplos": info["ejemplos"],
+                                    }
+                                )
+                            continue
+
+                    regla_decision = meta_global or hit
+                    accion_dic = str(regla_decision.get("accion", "REVISAR")).upper()
+                    norm_upper = str(regla_decision.get("norm_marca") or hit.get("norm_marca") or raw_clave).strip().upper()
                     if accion_dic == "SIN_MARCA" and not es_marca_basura(raw_clave):
                         # Protege también las reglas heredadas: la política de IA no alcanza
                         # si una regla SIN_MARCA anterior quedó persistida en Supabase.
@@ -498,14 +618,13 @@ class PipelineMarcas:
                         )
                         continue
 
-                    meta_global = getattr(self, "_global_ia_decisions", {}).get(raw_clave)
                     _registrar_decision(
                         {
                             "raw_marca": raw_clave,
                             "raw_db": info["raw_db"],
                             "norm_marca": norm_upper,
                             "accion": accion_dic,
-                            "origen": "GEMINI_IA" if meta_global else "DICCIONARIO_1999",
+                            "origen": str(meta_global.get("origen", "GEMINI_IA")) if meta_global else "DICCIONARIO_1999",
                             "confianza": meta_global.get("confianza", 1.0) if meta_global else 1.0,
                             "motivo": meta_global.get("motivo", "") if meta_global else "Coincidencia en mapeo_marcas / semilla canónica",
                             "productos_afectados": info["productos_afectados"],
@@ -514,13 +633,36 @@ class PipelineMarcas:
                             "ejemplos": info["ejemplos"],
                         }
                     )
+                    # _registrar_decision puede transformar NORMALIZAR -> REVISAR
+                    # cuando el destino es el sentinel SIN MARCA para una marca real.
+                    decision_saneada = decisiones[-1]
+                    accion_dic = str(decision_saneada.get("accion") or "REVISAR").upper()
+                    norm_upper = str(decision_saneada.get("norm_marca") or raw_clave).strip().upper()
                     regla_previa = diccionario.exacto.get(raw_clave)
-                    if not regla_previa or regla_previa.get("norm_marca") != norm_upper:
+                    # Las decisiones de Gemini calculadas en el preanálisis global
+                    # deben persistirse aunque ya estén en el diccionario de memoria.
+                    if (
+                        accion_dic in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA")
+                        and (
+                            meta_global
+                            or not regla_previa
+                            or str(regla_previa.get("norm_marca") or "").strip().upper() != norm_upper
+                        )
+                    ):
                         nuevas_reglas_mapeo.append(
                             {
                                 "raw_marca": raw_clave,
                                 "norm_marca": norm_upper,
                                 "accion": accion_dic,
+                                "origen": "GEMINI_IA" if meta_global else "DICCIONARIO_1999",
+                                "confianza": float(meta_global.get("confianza", 1.0)) if meta_global else 1.0,
+                                "motivo": str(meta_global.get("motivo", "")) if meta_global else "Coincidencia histórica del diccionario",
+                                "productos_afectados": info["productos_afectados"],
+                                "productos_unicos": info["productos_unicos"],
+                                "registros_analizados": info["registros_analizados"],
+                                "ejemplos": list(info["ejemplos"]),
+                                "mapeo_previo": dict(meta_global.get("mapeo_previo") or {}) if meta_global else {},
+                                "motivos_revalidacion": list(meta_global.get("motivos_revalidacion") or []),
                             }
                         )
                     continue
@@ -598,6 +740,30 @@ class PipelineMarcas:
             mapa_raw_db = {p["raw_marca"]: p["raw_db"] for p in pendientes_ia}
             rango_pct = (pct_fin - pct_inicio) * 0.55
 
+            gemini_suspendido = False
+
+            def registrar_fallback_muestra(candidatos, detalle_error: str) -> None:
+                for candidato in candidatos:
+                    raw_fallida = str(candidato["raw_marca"])
+                    _registrar_decision(
+                        {
+                            "raw_marca": raw_fallida,
+                            "raw_db": candidato.get("raw_db"),
+                            "norm_marca": raw_fallida.strip().upper(),
+                            "accion": "REVISAR",
+                            "origen": "FALLBACK_LOCAL",
+                            "confianza": 0.0,
+                            "motivo": (
+                                "No se pudo consultar Gemini en esta corrida; se conserva la marca original. "
+                                + detalle_error
+                            ),
+                            "productos_afectados": candidato["productos_afectados"],
+                            "productos_unicos": candidato["productos_unicos"],
+                            "registros_analizados": candidato["registros_analizados"],
+                            "ejemplos": candidato["ejemplos"],
+                        }
+                    )
+
             for idx_lote, i in enumerate(
                 range(0, len(pendientes_ia), self.config.batch_size_marcas), start=1
             ):
@@ -614,9 +780,33 @@ class PipelineMarcas:
                 )
 
                 lote_cand = pendientes_ia[i : i + self.config.batch_size_marcas]
-                resueltos_ia = self.ia.normalizar_lote(lote_cand)
+                if gemini_suspendido:
+                    registrar_fallback_muestra(
+                        lote_cand,
+                        "Gemini quedó suspendido tras fallar un lote anterior; se reintentará en otra corrida.",
+                    )
+                    continue
+                try:
+                    resueltos_ia = self.ia.normalizar_lote(lote_cand)
+                except Exception as exc_gemini:
+                    detalle = f"{type(exc_gemini).__name__}: {str(exc_gemini)[:220]}"
+                    gemini_suspendido = True
+                    self._log(
+                        f"[MUESTRA] Falló Gemini: {detalle}. "
+                        "Se suspenden las llamadas restantes y las marcas quedan en REVISAR.",
+                        "WARN",
+                    )
+                    registrar_fallback_muestra(lote_cand, detalle)
+                    continue
+
                 for r in resueltos_ia:
                     r["raw_db"] = mapa_raw_db.get(r["raw_marca"])
+                    candidato = next(
+                        (c for c in lote_cand if c["raw_marca"] == r["raw_marca"]), None
+                    )
+                    if candidato:
+                        r["mapeo_previo"] = dict(candidato.get("mapeo_previo") or {})
+                        r["motivos_revalidacion"] = list(candidato.get("motivos_revalidacion") or [])
                     r["norm_marca"] = str(r["norm_marca"]).strip().upper()
                     _registrar_decision(r)
 
@@ -631,6 +821,15 @@ class PipelineMarcas:
                                 "raw_marca": r["raw_marca"],
                                 "norm_marca": r["norm_marca"],
                                 "accion": r["accion"],
+                                "origen": r.get("origen", "GEMINI_IA"),
+                                "confianza": r.get("confianza", 0.0),
+                                "motivo": r.get("motivo", ""),
+                                "productos_afectados": r.get("productos_afectados", 0),
+                                "productos_unicos": r.get("productos_unicos", 0),
+                                "registros_analizados": r.get("registros_analizados", 0),
+                                "ejemplos": list(r.get("ejemplos") or []),
+                                "mapeo_previo": dict(r.get("mapeo_previo") or {}),
+                                "motivos_revalidacion": list(r.get("motivos_revalidacion") or []),
                             }
                         )
                         diccionario.registrar_nueva_regla(
@@ -731,7 +930,10 @@ class PipelineMarcas:
         # Los reportes se escriben primero y de forma atómica: aun si SQLite falla,
         # no queda una salida anterior aparentando ser la corrida recién ejecutada.
         rutas = self.storage.exportar_reportes(
-            decisiones, auditoria_productos=auditoria_productos, corrida_id=corrida_id
+            decisiones,
+            auditoria_productos=auditoria_productos,
+            corrida_id=corrida_id,
+            reglas_preparadas_mapeo_marcas=nuevas_reglas_mapeo,
         )
         error_auditoria_sqlite = ""
         try:
@@ -748,12 +950,15 @@ class PipelineMarcas:
             "decisiones": decisiones,
             "marcas_distintas": len(decisiones),
             "reglas_upsert_mapeo_marcas": reglas_guardadas,
+            "reglas_preparadas_mapeo_marcas": list(nuevas_reglas_mapeo),
             "filas_actualizadas_1999": dict(filas_actualizadas_1999),
             "total_filas_bloque_1999": sum(filas_actualizadas_1999.values()),
             "filas_actualizadas_1997": filas_actualizadas_1997,
             "errores_actualizacion_supabase": errores_actualizacion_supabase,
             "reporte_csv": str(rutas["csv"]),
             "reporte_json": str(rutas["json"]),
+            "reglas_propuestas_csv": str(rutas.get("reglas_propuestas_csv", "")),
+            "reglas_propuestas_json": str(rutas.get("reglas_propuestas_json", "")),
             "auditoria_productos_csv": str(rutas.get("auditoria_productos_csv", "")),
             "conflictos_ean_csv": str(rutas.get("conflictos_ean_csv", "")),
             "integridad_ean": integridad_ean,
@@ -767,6 +972,10 @@ class PipelineMarcas:
         tabla_objetivo: str = "ambas",
         limite: int = 3000,
     ) -> Dict[str, Any]:
+        if apply:
+            raise RuntimeError(
+                "APPLY bloqueado por seguridad: falta actualización individual por PK única de producto, auditoría por producto y rollback. No se realizó ninguna escritura en Supabase."
+            )
         self.config.validar_1999()
         corrida_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         modo_str = "APPLY (ESCRITURA REAL)" if apply else "DRY-RUN (SOLO LECTURA)"
@@ -829,6 +1038,7 @@ class PipelineMarcas:
             "productos_escaneados": len(productos_totales),
             "marcas_distintas": res_bloque["marcas_distintas"],
             "reglas_upsert_mapeo_marcas": res_bloque["reglas_upsert_mapeo_marcas"],
+            "reglas_preparadas_mapeo_marcas": len(res_bloque.get("reglas_preparadas_mapeo_marcas", [])),
             "filas_actualizadas_1999": res_bloque["filas_actualizadas_1999"],
             "filas_actualizadas_1997": res_bloque["filas_actualizadas_1997"],
             "llamadas_gemini_ok": self.pool.llamadas_exitosas,
@@ -837,6 +1047,8 @@ class PipelineMarcas:
             "metricas_supabase": dict(self.repo.metricas),
             "reporte_csv": res_bloque["reporte_csv"],
             "reporte_json": res_bloque["reporte_json"],
+            "reglas_propuestas_csv": res_bloque.get("reglas_propuestas_csv", ""),
+            "reglas_propuestas_json": res_bloque.get("reglas_propuestas_json", ""),
             "auditoria_productos_csv": res_bloque.get("auditoria_productos_csv", ""),
             "conflictos_ean_csv": res_bloque.get("conflictos_ean_csv", ""),
             "integridad_ean": res_bloque.get("integridad_ean", {}),
@@ -845,12 +1057,48 @@ class PipelineMarcas:
         self._emitir("fin_corrida", {"resumen": resumen})
         return resumen
 
+    @staticmethod
+    def _motivos_revalidacion_regla(
+        raw_marca: str, regla_previa: Optional[Dict[str, str]], conflicto_canonico: bool
+    ) -> List[str]:
+        """Identifica reglas heredadas sospechosas para que Gemini las reevalúe con productos."""
+        motivos: List[str] = []
+        raw = str(raw_marca or "").strip()
+        accion = str((regla_previa or {}).get("accion", "")).upper()
+        if regla_previa and accion == "SIN_MARCA" and not es_marca_basura(raw):
+            motivos.append("regla heredada SIN_MARCA aplicada a una etiqueta no genérica")
+        if regla_previa and accion == "REVISAR":
+            motivos.append("regla histórica ya marcada REVISAR; reintentar con evidencia actual")
+        if conflicto_canonico:
+            motivos.append("colisión entre reglas con la misma clave canónica")
+        norm_previo = str((regla_previa or {}).get("norm_marca") or "").strip()
+        clave_raw = clave_canonica_busqueda(raw)
+        clave_norm = clave_canonica_busqueda(norm_previo)
+        if (
+            regla_previa
+            and accion in ("VALIDA", "NORMALIZAR", "MANTENER")
+            and norm_previo
+            and clave_raw
+            and clave_norm
+            and clave_raw != clave_norm
+        ):
+            motivos.append(
+                "mapeo histórico cambia la identidad textual de la marca; verificar alias, submarca o fabricante"
+            )
+        if raw and (
+            len(raw) > 80
+            or re.search(r"[,;|]|\b(?:MÁS|MAS)\s+PRODUCTOS\b", raw, re.IGNORECASE)
+        ):
+            motivos.append("posible texto de producto mezclado en el campo marca")
+        return motivos
+
     def _preanalizar_contexto_global(self, tablas: List[str], diccionario: DiccionarioMarcas,
                                     solo_diccionario: bool, corrida_id: str) -> None:
-        """Hace una pasada global liviana y decide marcas nuevas antes de procesar bloques."""
+        """Inventaría toda la base y pide a Gemini marcas nuevas y reglas heredadas sospechosas."""
         import hashlib
         import json
         self._global_ia_decisions = {}
+        self._global_revalidation_pending = set()
         self._global_generic_decisions = {}
         self._global_conflictos_ean = {}
         self._global_ean_counts_by_table = {t: {} for t in tablas}
@@ -871,7 +1119,8 @@ class PipelineMarcas:
                         raw_s = str(raw)
                         key, visible = (("TEXT", raw_s), raw_s) if raw_s.strip() else (("EMPTY", raw_s), "(VACIO)")
                     g = grupos.setdefault(key, {"raw_marca": visible, "raw_db": raw, "filas": 0,
-                        "eans": set(), "sin_ean": set(), "muestras": {}, "categorias": Counter()})
+                        "eans": set(), "sin_ean": set(), "muestras": {}, "categorias": Counter(),
+                        "huella_productos": hashlib.sha256()})
                     g["filas"] += 1
                     nombre = str(p.get("nombre") or "").strip()
                     ean = str(p.get("ean") or "").strip()
@@ -892,6 +1141,19 @@ class PipelineMarcas:
                             if len(g["muestras"]) > 20: g["muestras"].pop(max(g["muestras"]))
                     cat = " > ".join(str(p.get(k) or "").strip() for k in ("cat1", "cat2", "cat3") if str(p.get(k) or "").strip())
                     if cat: g["categorias"][cat] += 1
+                    identidad_producto = {
+                        "tabla": tabla,
+                        "ean": ean,
+                        "store_url": str(p.get("store_url") or ""),
+                        "product_id": str(p.get("product_id") or ""),
+                        "nombre": nombre,
+                        "categoria": cat,
+                    }
+                    g["huella_productos"].update(
+                        json.dumps(
+                            identidad_producto, ensure_ascii=False, sort_keys=True
+                        ).encode("utf-8") + bytes((10,))
+                    )
                 total += len(lote)
                 if tabla == "productos_validos":
                     cursor = json.dumps([str(lote[-1].get("store_url") or ""), str(lote[-1].get("product_id") or "")], ensure_ascii=False)
@@ -903,6 +1165,9 @@ class PipelineMarcas:
             raise RuntimeError("Preanálisis global cancelado; no se inicia la clasificación por bloques.")
 
         pendientes = []
+        pendientes_ia = []
+        if not hasattr(self, "_global_ia_cache"):
+            self._global_ia_cache = {}
         for key, g in grupos.items():
             raw = g["raw_db"]
             ejemplos = list(g["muestras"].values())
@@ -911,10 +1176,15 @@ class PipelineMarcas:
                     self._global_generic_decisions[key] = diccionario.inferir_desde_ejemplos(ejemplos)
                 continue
             raw_s = str(raw)
-            if diccionario.buscar_en_diccionario(raw_s):
+            clave = clave_canonica_busqueda(raw_s)
+            regla_previa = diccionario.exacto.get(raw_s) or diccionario.buscar_en_diccionario(raw_s)
+            motivos_revalidacion = self._motivos_revalidacion_regla(
+                raw_s, regla_previa, bool(clave and clave in diccionario.conflictos_clave)
+            )
+            if regla_previa and not motivos_revalidacion:
                 continue
             conflictos = sum(1 for ean, keys in raw_por_ean_conflictivo.items() if key in keys)
-            pendientes.append({
+            candidato = {
                 "raw_marca": raw_s,
                 "categoria": g["categorias"].most_common(1)[0][0] if g["categorias"] else "",
                 "distribucion_categorias": [{"categoria": c, "filas": n} for c, n in g["categorias"].most_common(10)],
@@ -924,20 +1194,156 @@ class PipelineMarcas:
                 "ean_con_marcas_distintas": conflictos,
                 "registros_analizados": g["filas"],
                 "ejemplos": ejemplos,
-            })
-        if pendientes and not solo_diccionario and self.pool.disponible:
+                "mapeo_previo": (
+                    {
+                        "norm_marca": str(regla_previa.get("norm_marca") or ""),
+                        "accion": str(regla_previa.get("accion") or ""),
+                    } if regla_previa else None
+                ),
+                "motivos_revalidacion": motivos_revalidacion,
+                "huella_productos": g["huella_productos"].hexdigest(),
+            }
+            fingerprint_payload = {
+                "raw_marca": raw_s,
+                "huella_productos": candidato["huella_productos"],
+                "supabase_project": hashlib.sha256(
+                    str(getattr(self.config, "supabase_1999_url", "") or "").strip().rstrip("/").encode("utf-8")
+                ).hexdigest(),
+                "tablas_consultadas": list(tablas),
+                "mapeo_previo": candidato["mapeo_previo"],
+                "motivos_revalidacion": list(candidato["motivos_revalidacion"]),
+                "productos_unicos": candidato["productos_unicos"],
+                "registros_analizados": candidato["registros_analizados"],
+                "ean_con_marcas_distintas": candidato["ean_con_marcas_distintas"],
+                "distribucion_categorias": candidato["distribucion_categorias"],
+                "ejemplos": candidato["ejemplos"],
+                "gemini_models": list(
+                    getattr(self.pool, "modelos", getattr(self.config, "gemini_models", [])) or []
+                ),
+                "prompt_version": getattr(self.ia, "VERSION_PROMPT", "marca-contexto-v3"),
+                "umbral_confianza": float(getattr(self.ia, "umbral_confianza", getattr(self.config, "umbral_confianza", 0.82))),
+            }
+            candidato["_cache_key"] = hashlib.sha256(
+                json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+            pendientes.append(candidato)
+            decision_cache = None if solo_diccionario else self._global_ia_cache.get(candidato["_cache_key"])
+            if decision_cache is None and not solo_diccionario:
+                getter = getattr(getattr(self, "storage", None), "obtener_decision_ia", None)
+                if callable(getter):
+                    try:
+                        decision_cache = getter(candidato["_cache_key"], raw_marca=raw_s)
+                    except Exception as exc_cache:
+                        self._log(
+                            f"[CACHE GEMINI] No se pudo leer caché para {raw_s!r}: {exc_cache}",
+                            "WARN",
+                        )
+                if decision_cache:
+                    self._global_ia_cache[candidato["_cache_key"]] = dict(decision_cache)
+            if decision_cache:
+                self._global_ia_cache_hits = int(getattr(self, "_global_ia_cache_hits", 0)) + 1
+                decision = dict(decision_cache)
+                self._global_ia_decisions[raw_s] = decision
+                diccionario.registrar_nueva_regla(
+                    raw_s, decision["norm_marca"], decision["accion"]
+                )
+            else:
+                if not solo_diccionario:
+                    self._global_ia_cache_misses = int(getattr(self, "_global_ia_cache_misses", 0)) + 1
+                pendientes_ia.append(candidato)
+
+        if pendientes_ia and not solo_diccionario and self.pool.disponible:
             tam = max(1, int(self.config.batch_size_marcas))
-            total_lotes = (len(pendientes) + tam - 1) // tam
-            for idx in range(0, len(pendientes), tam):
-                if self.cancel_event.is_set(): raise RuntimeError("Preanálisis global cancelado durante Gemini.")
-                lote = pendientes[idx:idx + tam]
-                self._log(f"[GLOBAL] Gemini: lote {idx // tam + 1}/{total_lotes}, {len(lote)} marcas.")
-                for dec in self.ia.normalizar_lote(lote):
-                    raw = str(dec.get("raw_marca") or "")
-                    self._global_ia_decisions[raw] = dec
-                    diccionario.registrar_nueva_regla(raw, dec["norm_marca"], dec["accion"])
-        elif pendientes:
-            self._log(f"[GLOBAL] {len(pendientes)} marcas nuevas quedan en modo conservador sin Gemini.", "WARN")
+            total_lotes = (len(pendientes_ia) + tam - 1) // tam
+            gemini_suspendido = False
+
+            def registrar_fallback_gemini(lote_fallido, detalle_error: str) -> None:
+                for candidato in lote_fallido:
+                    raw_fallida = str(candidato["raw_marca"])
+                    decision_fallback = {
+                        "raw_marca": raw_fallida,
+                        "norm_marca": raw_fallida.strip().upper(),
+                        "accion": "REVISAR",
+                        "origen": "FALLBACK_LOCAL",
+                        "confianza": 0.0,
+                        "motivo": (
+                            "No se pudo consultar Gemini en esta corrida; se conserva la marca original. "
+                            + detalle_error
+                        ),
+                        "productos_afectados": int(candidato.get("productos_afectados", 0)),
+                        "productos_unicos": int(candidato.get("productos_unicos", 0)),
+                        "registros_analizados": int(candidato.get("registros_analizados", 0)),
+                        "ejemplos": candidato.get("ejemplos", []),
+                    }
+                    self._global_ia_decisions[raw_fallida] = decision_fallback
+                    self._global_revalidation_pending.add(raw_fallida)
+                    diccionario.registrar_nueva_regla(
+                        raw_fallida, raw_fallida.strip().upper(), "REVISAR"
+                    )
+
+            for idx in range(0, len(pendientes_ia), tam):
+                if self.cancel_event.is_set():
+                    raise RuntimeError("Preanálisis global cancelado durante Gemini.")
+                lote = pendientes_ia[idx:idx + tam]
+                if gemini_suspendido:
+                    registrar_fallback_gemini(
+                        lote,
+                        "Gemini quedó suspendido tras fallar un lote anterior; se reintentará en otra corrida.",
+                    )
+                    continue
+                self._log(
+                    f"[GLOBAL] Gemini: lote {idx // tam + 1}/{total_lotes}, "
+                    f"{len(lote)} marcas nuevas/revalidadas."
+                )
+                try:
+                    decisiones_lote = self.ia.normalizar_lote(lote)
+                except Exception as exc_gemini:
+                    detalle = f"{type(exc_gemini).__name__}: {str(exc_gemini)[:220]}"
+                    gemini_suspendido = True
+                    self._log(
+                        f"[GLOBAL] Falló Gemini en este lote: {detalle}. "
+                        "Se suspenden las llamadas restantes de esta corrida; las marcas quedan en REVISAR.",
+                        "WARN",
+                    )
+                    registrar_fallback_gemini(lote, detalle)
+                    continue
+
+                for dec in decisiones_lote:
+                    raw_dec = str(dec.get("raw_marca") or "")
+                    candidato = next((c for c in lote if c["raw_marca"] == raw_dec), None)
+                    if candidato:
+                        dec["mapeo_previo"] = dict(candidato.get("mapeo_previo") or {})
+                        dec["motivos_revalidacion"] = list(candidato.get("motivos_revalidacion") or [])
+                    self._global_ia_decisions[raw_dec] = dec
+                    if candidato:
+                        if dec.get("origen") == "GEMINI_IA":
+                            self._global_ia_cache[candidato["_cache_key"]] = dict(dec)
+                            saver = getattr(getattr(self, "storage", None), "guardar_decision_ia", None)
+                            if callable(saver):
+                                try:
+                                    saver(candidato["_cache_key"], raw_dec, dec, ttl_dias=30)
+                                except Exception as exc_cache:
+                                    self._log(
+                                        f"[CACHE GEMINI] No se pudo guardar decisión para {raw_dec!r}: {exc_cache}",
+                                        "WARN",
+                                    )
+                        else:
+                            # FALLBACK_LOCAL no es una respuesta válida del modelo:
+                            # no debe quedar cacheado y debe reintentarse en otra vuelta.
+                            self._global_revalidation_pending.add(raw_dec)
+                    diccionario.registrar_nueva_regla(
+                        raw_dec, dec["norm_marca"], dec["accion"]
+                    )
+        elif pendientes_ia:
+            self._global_revalidation_pending.update(
+                str(c["raw_marca"]) for c in pendientes_ia
+            )
+            self._log(
+                f"[GLOBAL] {len(pendientes_ia)} marcas nuevas/reglas sospechosas "
+                "quedan sin Gemini y se conservan sin cambios; las reglas históricas sospechosas "
+                "se marcarán REVISAR, sin aplicar su destino previo.",
+                "WARN",
+            )
 
         for ean, keys in raw_por_ean_conflictivo.items():
             efectivos = set()
@@ -952,9 +1358,27 @@ class PipelineMarcas:
                 detalles.append(f"{key[0]}:{raw or '(VACIO)'} -> {marca}")
             if len(efectivos) > 1:
                 self._global_conflictos_ean[ean] = " | ".join(sorted(set(detalles)))
+        reglas_heredadas_total = sum(1 for c in pendientes if c.get("mapeo_previo"))
+        marcas_nuevas_total = len(pendientes) - reglas_heredadas_total
+        pendientes_raw = set(self._global_revalidation_pending)
+        reglas_heredadas_pendientes = sum(
+            1 for c in pendientes
+            if c.get("mapeo_previo") and c["raw_marca"] in pendientes_raw
+        )
+        marcas_nuevas_pendientes = sum(
+            1 for c in pendientes
+            if not c.get("mapeo_previo") and c["raw_marca"] in pendientes_raw
+        )
         self._log(
             f"[GLOBAL] Inventario terminado: {len(grupos)} valores de marca; "
-            f"{len(pendientes)} marcas nuevas; {len(self._global_conflictos_ean)} EAN con marcas efectivamente distintas.", "OK"
+            f"reglas heredadas {reglas_heredadas_total} detectadas "
+            f"({reglas_heredadas_total - reglas_heredadas_pendientes} evaluadas, "
+            f"{reglas_heredadas_pendientes} pendientes); "
+            f"marcas nuevas {marcas_nuevas_total} detectadas "
+            f"({marcas_nuevas_total - marcas_nuevas_pendientes} evaluadas, "
+            f"{marcas_nuevas_pendientes} pendientes); "
+            f"{len(self._global_conflictos_ean)} EAN con marcas efectivamente distintas.",
+            "WARN" if pendientes_raw else "OK",
         )
 
     def ejecutar_barrido_completo(
@@ -966,6 +1390,16 @@ class PipelineMarcas:
         continuo: bool = False,
         pausa_seg: float = 1.5,
     ) -> Dict[str, Any]:
+        if apply:
+            raise RuntimeError(
+                "APPLY bloqueado por seguridad: falta actualización individual por PK única de producto, auditoría por producto y rollback. No se realizó ninguna escritura en Supabase."
+            )
+        if tamano_bloque <= 0:
+            raise ValueError("tamano_bloque debe ser mayor que cero.")
+        if pausa_seg < 0:
+            raise ValueError("pausa_seg no puede ser negativa.")
+        if tabla_objetivo not in ("ambas", "catalogo_completo", "productos_validos"):
+            raise ValueError(f"tabla_objetivo no válida: {tabla_objetivo!r}")
         self.config.validar_1999()
         corrida_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         modo_str = "APPLY (BARRIDO COMPLETO)" if apply else "DRY-RUN (BARRIDO COMPLETO)"
@@ -990,10 +1424,30 @@ class PipelineMarcas:
         )
         # La selección define tanto qué tabla se lee como cuáles se actualizan.
         tablas_update = list(tablas_barrido)
+        # Un checkpoint solo es válido para el mismo proyecto y selección de tablas.
+        # Evita interpretar un EAN como cursor PK (o viceversa) al cambiar de modo.
+        estado = self.cargar_estado_barrido()
+        identidad_actual = self._identidad_barrido(tablas_barrido)
+        if (
+            estado.get("version") != 2
+            or estado.get("identidad_barrido") != identidad_actual
+            or estado.get("tablas_barrido") != tablas_barrido
+        ):
+            self._log(
+                "Checkpoint inexistente/antiguo o de otra selección de tablas: "
+                "se reinicia el cursor de forma segura y se conservan los contadores históricos.",
+                "WARN",
+            )
+            estado = self._nuevo_estado_barrido(tablas_barrido, conservar=estado)
+            self.guardar_estado_barrido(estado)
+        if int(estado.get("tabla_idx", 0)) > len(tablas_barrido):
+            self._log("Checkpoint fuera de rango: se reinicia el cursor.", "WARN")
+            estado = self._nuevo_estado_barrido(tablas_barrido, conservar=estado)
+            self.guardar_estado_barrido(estado)
+
         self._validar_ean_para_barrido(tablas_barrido)
         self._preanalizar_contexto_global(tablas_barrido, diccionario, solo_diccionario, corrida_id)
         # El barrido de productos_validos usa su PK compuesta; no depende de EAN.
-        estado = self.cargar_estado_barrido()
         if int(estado.get("tabla_idx", 0)) < len(tablas_barrido) and tablas_barrido[int(estado.get("tabla_idx", 0))] == "productos_validos" and estado.get("ultimo_ean"):
             import json
             try:
@@ -1033,6 +1487,34 @@ class PipelineMarcas:
         self._emitir("kpis", dict(kpis))
 
         todas_decisiones_sesion: List[Dict[str, Any]] = []
+        reglas_preparadas_sesion: Dict[str, Dict[str, Any]] = {}
+        # El preanálisis global contiene todas las decisiones de marcas nuevas o
+        # sospechosas (incluidas las recuperadas del caché persistente si se reanuda).
+        # Precargar las propuestas evita que un reinicio pierda las reglas de bloques
+        # que ya se procesaron en una sesión anterior.
+        for raw_global, decision_global in getattr(self, "_global_ia_decisions", {}).items():
+            accion_global = str(decision_global.get("accion") or "").upper()
+            norm_global = str(decision_global.get("norm_marca") or "").strip().upper()
+            if (
+                raw_global
+                and not es_marca_basura(str(raw_global))
+                and norm_global
+                and accion_global in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA")
+            ):
+                reglas_preparadas_sesion[str(raw_global)] = {
+                    "raw_marca": str(raw_global),
+                    "norm_marca": "SIN MARCA" if accion_global == "SIN_MARCA" else norm_global,
+                    "accion": accion_global,
+                    "origen": decision_global.get("origen", "GEMINI_IA"),
+                    "confianza": decision_global.get("confianza", 0.0),
+                    "motivo": decision_global.get("motivo", ""),
+                    "productos_afectados": decision_global.get("productos_afectados", 0),
+                    "productos_unicos": decision_global.get("productos_unicos", 0),
+                    "registros_analizados": decision_global.get("registros_analizados", 0),
+                    "ejemplos": list(decision_global.get("ejemplos") or []),
+                    "mapeo_previo": dict(decision_global.get("mapeo_previo") or {}),
+                    "motivos_revalidacion": list(decision_global.get("motivos_revalidacion") or []),
+                }
         reglas_totales = 0
         filas_1999_totales = defaultdict(int)
         filas_1997_totales = 0
@@ -1067,6 +1549,18 @@ class PipelineMarcas:
                             },
                         )
                     time.sleep(1)
+                if self.cancel_event.is_set():
+                    break
+                # Cada vuelta vuelve a tomar el mapeo vigente y rehace el contexto
+                # global. El caché interno evita pagar Gemini de nuevo si la evidencia
+                # de una marca no cambió entre vueltas.
+                self._log("[GLOBAL] Actualizando mapeo y reanalizando productos nuevos...")
+                filas_mapeo = self.repo.cargar_mapeo_marcas()
+                diccionario = DiccionarioMarcas(filas_mapeo)
+                self._validar_ean_para_barrido(tablas_barrido)
+                self._preanalizar_contexto_global(
+                    tablas_barrido, diccionario, solo_diccionario, corrida_id
+                )
                 continue
 
             tabla_actual = tablas_barrido[tabla_idx]
@@ -1115,6 +1609,11 @@ class PipelineMarcas:
             )
 
             todas_decisiones_sesion.extend(res_bloque["decisiones"])
+            for regla in res_bloque.get("reglas_preparadas_mapeo_marcas", []):
+                raw_regla = str(regla.get("raw_marca") or "")
+                if raw_regla:
+                    propuesta = reglas_preparadas_sesion.setdefault(raw_regla, {})
+                    propuesta.update(dict(regla))
             errores_actualizacion_totales.extend(res_bloque["errores_actualizacion_supabase"])
             reglas_totales += res_bloque["reglas_upsert_mapeo_marcas"]
             filas_1997_totales += res_bloque["filas_actualizadas_1997"]
@@ -1178,12 +1677,15 @@ class PipelineMarcas:
             if not self.cancel_event.is_set() and pausa_seg > 0:
                 time.sleep(pausa_seg)
 
-        if todas_decisiones_sesion:
-            rutas = self.storage.exportar_reportes(
-                todas_decisiones_sesion, corrida_id=corrida_id
-            )
-            ultimo_csv = str(rutas["csv"])
-            ultimo_json = str(rutas["json"])
+        rutas = self.storage.exportar_reportes(
+            todas_decisiones_sesion,
+            corrida_id=corrida_id,
+            reglas_preparadas_mapeo_marcas=list(reglas_preparadas_sesion.values()),
+        )
+        ultimo_csv = str(rutas["csv"])
+        ultimo_json = str(rutas["json"])
+        ultimo_reglas_csv = str(rutas.get("reglas_propuestas_csv", ""))
+        ultimo_reglas_json = str(rutas.get("reglas_propuestas_json", ""))
 
         self._emitir("estado", {"texto": "Barrido completo finalizado / pausado.", "progreso": 100.0})
         resumen = {
@@ -1192,6 +1694,9 @@ class PipelineMarcas:
             "productos_escaneados": kpis["escaneados"],
             "marcas_distintas": len(todas_decisiones_sesion),
             "reglas_upsert_mapeo_marcas": reglas_totales,
+            "reglas_preparadas_mapeo_marcas": len(reglas_preparadas_sesion),
+            "cache_gemini_reutilizadas": int(getattr(self, "_global_ia_cache_hits", 0)),
+            "cache_gemini_misses": int(getattr(self, "_global_ia_cache_misses", 0)),
             "filas_actualizadas_1999": dict(filas_1999_totales),
             "filas_actualizadas_1997": filas_1997_totales,
             "llamadas_gemini_ok": self.pool.llamadas_exitosas,
@@ -1200,6 +1705,8 @@ class PipelineMarcas:
             "metricas_supabase": dict(self.repo.metricas),
             "reporte_csv": ultimo_csv,
             "reporte_json": ultimo_json,
+            "reglas_propuestas_csv": ultimo_reglas_csv,
+            "reglas_propuestas_json": ultimo_reglas_json,
         }
         self._emitir("fin_corrida", {"resumen": resumen})
         return resumen

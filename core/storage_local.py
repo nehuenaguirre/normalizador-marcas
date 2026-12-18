@@ -2,7 +2,7 @@ import csv
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 from contextlib import contextmanager
@@ -57,6 +57,20 @@ class StorageLocal:
                 conn.execute(sql)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_auditoria_marcas_corrida ON auditoria_marcas(corrida_id)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cache_decisiones_ia (
+                cache_key TEXT PRIMARY KEY,
+                raw_marca TEXT NOT NULL,
+                decision_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cache_decisiones_ia_expira ON cache_decisiones_ia(expires_at)"
         )
         conn.commit()
 
@@ -136,6 +150,85 @@ class StorageLocal:
                 f"{type(exc).__name__}: {exc}"
             ) from exc
 
+    def obtener_decision_ia(
+        self, cache_key: str, raw_marca: str | None = None
+    ) -> Dict[str, Any] | None:
+        """Recupera una decisión Gemini vigente solo para la misma huella de evidencia."""
+        if not cache_key:
+            return None
+        ahora = datetime.now(timezone.utc)
+        with self._conectar() as conn:
+            fila = conn.execute(
+                "SELECT raw_marca, decision_json, expires_at FROM cache_decisiones_ia WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if not fila:
+                return None
+            raw_guardada, decision_json, expira_raw = fila
+            try:
+                expira = datetime.fromisoformat(str(expira_raw))
+                decision = json.loads(decision_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                conn.execute("DELETE FROM cache_decisiones_ia WHERE cache_key = ?", (cache_key,))
+                return None
+            if expira.tzinfo is None:
+                expira = expira.replace(tzinfo=timezone.utc)
+            if expira <= ahora or not isinstance(decision, dict):
+                conn.execute("DELETE FROM cache_decisiones_ia WHERE cache_key = ?", (cache_key,))
+                return None
+            if raw_marca is not None and str(raw_guardada) != str(raw_marca):
+                return None
+            if str(decision.get("raw_marca") or "") != str(raw_guardada):
+                conn.execute("DELETE FROM cache_decisiones_ia WHERE cache_key = ?", (cache_key,))
+                return None
+            return decision
+
+    def guardar_decision_ia(
+        self,
+        cache_key: str,
+        raw_marca: str,
+        decision: Dict[str, Any],
+        ttl_dias: int = 30,
+    ) -> None:
+        """Guarda la respuesta Gemini aceptada para no repetir tokens con evidencia idéntica."""
+        if not cache_key or not str(raw_marca).strip():
+            raise ValueError("cache_key y raw_marca son obligatorios para cachear Gemini.")
+        if not isinstance(decision, dict):
+            raise TypeError("La decisión Gemini debe ser un objeto.")
+        ttl = max(1, int(ttl_dias))
+        ahora = datetime.now(timezone.utc)
+        expira = ahora + timedelta(days=ttl)
+        serializada = json.dumps(decision, ensure_ascii=False, allow_nan=False)
+        with self._conectar() as conn:
+            conn.execute(
+                """
+                INSERT INTO cache_decisiones_ia (
+                    cache_key, raw_marca, decision_json, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    raw_marca = excluded.raw_marca,
+                    decision_json = excluded.decision_json,
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at
+                """,
+                (
+                    cache_key,
+                    str(raw_marca),
+                    serializada,
+                    ahora.isoformat(),
+                    expira.isoformat(),
+                ),
+            )
+
+    def limpiar_cache_decisiones_ia(self) -> int:
+        """Elimina únicamente entradas vencidas del caché de Gemini."""
+        ahora = datetime.now(timezone.utc).isoformat()
+        with self._conectar() as conn:
+            cursor = conn.execute(
+                "DELETE FROM cache_decisiones_ia WHERE expires_at <= ?", (ahora,)
+            )
+            return int(cursor.rowcount)
+
     @staticmethod
     def _escribir_atomico(ruta: Path, escritor) -> None:
         temporal = ruta.with_name(ruta.name + ".tmp")
@@ -151,6 +244,7 @@ class StorageLocal:
         decisiones: List[Dict[str, Any]],
         auditoria_productos: List[Dict[str, Any]] | None = None,
         corrida_id: str = "",
+        reglas_preparadas_mapeo_marcas: List[Dict[str, Any]] | None = None,
     ) -> Dict[str, Path]:
         carpeta = self.sqlite_path.parent
         carpeta.mkdir(parents=True, exist_ok=True)
@@ -230,4 +324,67 @@ class StorageLocal:
 
                 self._escribir_atomico(ruta_conflictos, escribir_conflictos)
                 rutas["conflictos_ean_csv"] = ruta_conflictos
+        if reglas_preparadas_mapeo_marcas is not None:
+            ruta_reglas_csv = carpeta / "reglas_propuestas_ultima_corrida.csv"
+            ruta_reglas_json = carpeta / "reglas_propuestas_ultima_corrida.json"
+            reglas_unicas: Dict[str, Dict[str, Any]] = {}
+            for regla in reglas_preparadas_mapeo_marcas:
+                raw = str(regla.get("raw_marca") or "")
+                norm = str(regla.get("norm_marca") or "").strip().upper()
+                accion = str(regla.get("accion") or "").strip().upper()
+                if not raw or not norm or accion not in ("NORMALIZAR", "MANTENER", "VALIDA", "SIN_MARCA"):
+                    continue
+                try:
+                    confianza = float(regla.get("confianza", 0.0))
+                except (TypeError, ValueError):
+                    confianza = 0.0
+                ejemplos = regla.get("ejemplos") or []
+                motivos = regla.get("motivos_revalidacion") or []
+                mapeo_previo = regla.get("mapeo_previo") or {}
+                reglas_unicas[raw] = {
+                    "raw_marca": raw,
+                    "norm_marca": "SIN MARCA" if accion == "SIN_MARCA" else norm,
+                    "accion": accion,
+                    "origen": str(regla.get("origen") or "DESCONOCIDO"),
+                    "confianza": confianza,
+                    "productos_afectados": int(regla.get("productos_afectados") or 0),
+                    "productos_unicos": int(regla.get("productos_unicos") or 0),
+                    "registros_analizados": int(regla.get("registros_analizados") or 0),
+                    "motivo": str(regla.get("motivo") or ""),
+                    "ejemplos": [str(x) for x in ejemplos] if isinstance(ejemplos, list) else [str(ejemplos)],
+                    "mapeo_previo": mapeo_previo if isinstance(mapeo_previo, dict) else {},
+                    "motivos_revalidacion": [str(x) for x in motivos] if isinstance(motivos, list) else [str(motivos)],
+                }
+            filas_reglas = sorted(reglas_unicas.values(), key=lambda item: item["raw_marca"].casefold())
+
+            def escribir_reglas_csv(path: Path) -> None:
+                campos_reglas = [
+                    "raw_marca", "norm_marca", "accion", "origen", "confianza",
+                    "productos_afectados", "productos_unicos", "registros_analizados",
+                    "motivo", "ejemplos", "mapeo_previo", "motivos_revalidacion",
+                ]
+                with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                    writer = csv.DictWriter(f, fieldnames=campos_reglas)
+                    writer.writeheader()
+                    for regla in filas_reglas:
+                        fila = dict(regla)
+                        fila["ejemplos"] = " | ".join(regla["ejemplos"][:5])
+                        fila["mapeo_previo"] = json.dumps(
+                            regla["mapeo_previo"], ensure_ascii=False, sort_keys=True
+                        )
+                        fila["motivos_revalidacion"] = " | ".join(
+                            regla["motivos_revalidacion"]
+                        )
+                        writer.writerow(fila)
+
+            self._escribir_atomico(ruta_reglas_csv, escribir_reglas_csv)
+
+            def escribir_reglas_json(path: Path) -> None:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(filas_reglas, f, ensure_ascii=False, indent=2)
+
+            self._escribir_atomico(ruta_reglas_json, escribir_reglas_json)
+            rutas["reglas_propuestas_csv"] = ruta_reglas_csv
+            rutas["reglas_propuestas_json"] = ruta_reglas_json
+
         return rutas

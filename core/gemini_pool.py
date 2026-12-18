@@ -25,7 +25,7 @@ class GeminiPool:
             raise RuntimeError(
                 "Hay API keys configuradas, pero falta google-genai. Ejecutá: pip install -r requirements.txt"
             )
-        self.modelos = list(modelos) or ["gemini-3.1-flash-lite", "gemini-2.5-flash"]
+        self.modelos = list(modelos) or ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
         self.temperatura = temperatura
         self.on_evento = on_evento
         self._clientes = {idx: genai.Client(api_key=k) for idx, k in enumerate(self.api_keys)}

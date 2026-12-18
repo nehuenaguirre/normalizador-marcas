@@ -1,0 +1,32 @@
+# Credenciales locales: nunca versionar
+.env
+.env.*
+!.env.example
+.env.txt
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Python y pruebas
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Datos y artefactos generados localmente
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+data/estado_barrido_completo.json
+data/reporte_ultima_corrida.*
+data/reglas_propuestas_ultima_corrida.*
+data/auditoria_*
+data/conflictos_*
+logs/
+*.log
+
+# Copias de respaldo temporales
+*.backup_*

@@ -90,6 +90,8 @@ Además de marcas que todavía no tienen regla, el preanálisis global reevalúa
 
 Gemini recibe el destino anterior como antecedente, pero no debe asumir que es correcto. Cuando no hay evidencia suficiente, la decisión queda en `REVISAR`. Si Gemini no está disponible, las reglas históricas sospechosas tampoco se aceptan silenciosamente.
 
+La primera corrida completa puede consumir bastantes solicitudes porque también revisa reglas históricas de alias/submarcas; el total depende de cuántas reglas sospechosas encuentre y del tamaño de lote. El tamaño predeterminado es 35 marcas por solicitud. `--solo-diccionario` evita llamadas a Gemini, pero las reglas históricas sospechosas quedan en `REVISAR` en vez de darse por válidas.
+
 Los reportes principales se guardan junto al archivo SQLite configurado en `sqlite_path`, dentro de `data/`: `reporte_ultima_corrida.csv`, `reporte_ultima_corrida.json` y reportes de auditoría por producto.
 
 ## Importante: APPLY todavía bloqueado

@@ -71,15 +71,34 @@ def main() -> None:
         help="Cantidad máxima de productos a leer por tabla",
     )
     parser.add_argument(
+        "--barrido-completo",
+        action="store_true",
+        help="Analiza toda la base por cursor seguro (DRY-RUN si no se solicita APPLY)",
+    )
+    parser.add_argument(
+        "--continuo",
+        action="store_true",
+        help="Repite el barrido completo y actualiza el contexto global cada 10 minutos",
+    )
+    parser.add_argument(
+        "--pausa-bloques",
+        type=float,
+        default=1.5,
+        help="Pausa en segundos entre bloques del barrido completo (predeterminado: 1.5)",
+    )
+    parser.add_argument(
         "--probar-conexion",
         action="store_true",
-        help="Verifica acceso a Supabase 1999 y las 3 API keys de Gemini",
+        help="Verifica acceso a Supabase 1999 y las API keys de Gemini configuradas",
     )
 
     args = parser.parse_args()
     config = Config.desde_env()
 
-    sin_flags_cli = not any([args.dry_run, args.apply, args.probar_conexion, args.cli])
+    sin_flags_cli = not any([
+        args.dry_run, args.apply, args.probar_conexion, args.cli,
+        args.barrido_completo, args.continuo,
+    ])
     if args.ui or sin_flags_cli:
         from ui.visor import iniciar_visor
 
@@ -92,12 +111,22 @@ def main() -> None:
 
     limite = args.limite if args.limite is not None else config.limite_productos
     pipeline = PipelineMarcas(config)
-    resumen = pipeline.ejecutar(
-        apply=bool(args.apply),
-        solo_diccionario=bool(args.solo_diccionario),
-        tabla_objetivo=args.tabla,
-        limite=limite,
-    )
+    if args.barrido_completo or args.continuo:
+        resumen = pipeline.ejecutar_barrido_completo(
+            apply=bool(args.apply),
+            solo_diccionario=bool(args.solo_diccionario),
+            tabla_objetivo=args.tabla,
+            tamano_bloque=limite,
+            continuo=bool(args.continuo),
+            pausa_seg=max(0.0, float(args.pausa_bloques)),
+        )
+    else:
+        resumen = pipeline.ejecutar(
+            apply=bool(args.apply),
+            solo_diccionario=bool(args.solo_diccionario),
+            tabla_objetivo=args.tabla,
+            limite=limite,
+        )
 
     print("\n=== RESUMEN DE CORRIDA ===")
     print(json.dumps(resumen, ensure_ascii=False, indent=2))

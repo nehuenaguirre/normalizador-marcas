@@ -599,6 +599,109 @@ class TestReglasMarcas(unittest.TestCase):
             self.assertTrue(Path(rutas["conflictos_ean_csv"]).exists())
 
 
+    def test_reglas_heredadas_sospechosas_se_envian_a_revalidacion(self):
+        motivos_sin_marca = PipelineMarcas._motivos_revalidacion_regla(
+            "ALIVER",
+            {"norm_marca": "SIN MARCA", "accion": "SIN_MARCA"},
+            False,
+        )
+        self.assertTrue(any("SIN_MARCA" in motivo for motivo in motivos_sin_marca))
+
+        motivos_colision = PipelineMarcas._motivos_revalidacion_regla(
+            "Gum",
+            {"norm_marca": "GÜM", "accion": "VALIDA"},
+            True,
+        )
+        self.assertTrue(any("colisión" in motivo for motivo in motivos_colision))
+
+        motivos_ruido = PipelineMarcas._motivos_revalidacion_regla(
+            "Galletitas Marca A, más productos del fabricante",
+            {"norm_marca": "MARCA A", "accion": "VALIDA"},
+            False,
+        )
+        self.assertTrue(any("texto de producto" in motivo for motivo in motivos_ruido))
+
+    def test_gemini_recibe_el_mapeo_previo_como_contexto_no_como_verdad(self):
+        class PoolCapturador(FakePool):
+            def generar_json(self, prompt):
+                self.prompt = prompt
+                return self.respuesta
+
+        pool = PoolCapturador([
+            {
+                "raw_marca": "ALIVER",
+                "norm_marca": "ALIVER",
+                "accion": "NORMALIZAR",
+                "confianza": 0.96,
+                "motivo": "El nombre comercial coincide con los productos del grupo",
+            }
+        ])
+        candidato = {
+            "raw_marca": "ALIVER",
+            "productos_unicos": 12,
+            "registros_analizados": 12,
+            "ejemplos": ["Crema facial Aliver", "Serum Aliver"],
+            "mapeo_previo": {"norm_marca": "SIN MARCA", "accion": "SIN_MARCA"},
+            "motivos_revalidacion": ["regla heredada SIN_MARCA aplicada a una etiqueta no genérica"],
+        }
+        decision = NormalizadorIAMarcas(pool).normalizar_lote([candidato])[0]
+        self.assertIn('"mapeo_previo"', pool.prompt)
+        self.assertIn('"SIN_MARCA"', pool.prompt)
+        self.assertIn("regla heredada SIN_MARCA", pool.prompt)
+        self.assertEqual(decision["accion"], "NORMALIZAR")
+
+    def test_decision_global_gemini_reemplaza_regla_heredada_y_se_prepara_para_upsert(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+        pipeline.config = Config(batch_size_marcas=35)
+        pipeline.pool = FakePool([])
+        pipeline._global_ia_decisions = {
+            "ALIVER": {
+                "raw_marca": "ALIVER",
+                "norm_marca": "ALIVER",
+                "accion": "NORMALIZAR",
+                "origen": "GEMINI_IA",
+                "confianza": 0.96,
+                "motivo": "Validado con el contexto de productos",
+            }
+        }
+        pipeline._global_generic_decisions = {}
+        pipeline._global_conflictos_ean = {}
+        pipeline._global_ean_counts_by_table = {}
+
+        class StorageStub:
+            def registrar_corrida(self, *args, **kwargs):
+                pass
+
+            def exportar_reportes(self, decisiones, **kwargs):
+                return {"csv": Path("reporte.csv"), "json": Path("reporte.json")}
+
+        pipeline.storage = StorageStub()
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"}
+        ])
+        resultado = pipeline._resolver_productos(
+            productos=[{"marca": "ALIVER", "nombre": "Crema facial Aliver"}],
+            diccionario=diccionario,
+            tablas_update=[],
+            apply=False,
+            solo_diccionario=False,
+            kpis={
+                "escaneados": 0, "distintas": 0, "diccionario": 0, "ia": 0,
+                "revisar": 0, "actualizadas_1999": 0,
+            },
+            corrida_id="test-gemini-reemplaza-regla",
+        )
+        decision = resultado["decisiones"][0]
+        self.assertEqual(decision["accion"], "NORMALIZAR")
+        self.assertEqual(decision["norm_marca"], "ALIVER")
+        self.assertEqual(decision["origen"], "GEMINI_IA")
+        self.assertEqual(
+            resultado["reglas_preparadas_mapeo_marcas"],
+            [{"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR"}],
+        )
+
 if __name__ == "__main__":
     unittest.main()
 

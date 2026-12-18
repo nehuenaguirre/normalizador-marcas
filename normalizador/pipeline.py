@@ -66,44 +66,83 @@ class PipelineMarcas:
         print(msg)
         self._emitir("log", {"mensaje": msg, "nivel": nivel})
 
-    def cargar_estado_barrido(self) -> Dict[str, Any]:
-        if self.estado_barrido_path.exists():
-            try:
-                data = json.loads(self.estado_barrido_path.read_text(encoding="utf-8"))
-                data.setdefault("ultimo_ean", "")
-                return data
-            except Exception:
-                pass
+    def _identidad_barrido(self, tablas: List[str]) -> str:
+        import hashlib
+        url = str(getattr(self.config, "supabase_1999_url", "") or "").strip().rstrip("/")
+        base = json.dumps(
+            {"url": url, "tablas": list(tablas), "cursor_version": 2},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        return hashlib.sha256(base.encode("utf-8")).hexdigest()
+
+    def _nuevo_estado_barrido(
+        self,
+        tablas: Optional[List[str]] = None,
+        conservar: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        previo = conservar or {}
+        tablas = list(tablas or ["catalogo_completo", "productos_validos"])
         return {
+            "version": 2,
+            "identidad_barrido": self._identidad_barrido(tablas),
+            "tablas_barrido": tablas,
             "tabla_idx": 0,
             "offset": 0,
             "ultimo_ean": "",
-            "vueltas_completadas": 0,
-            "total_productos_leidos": 0,
-            "total_filas_actualizadas_1999": 0,
-            "total_reglas_nuevas": 0,
-            "ultima_actualizacion": None,
+            "vueltas_completadas": int(previo.get("vueltas_completadas", 0) or 0),
+            "total_productos_leidos": int(previo.get("total_productos_leidos", 0) or 0),
+            "total_filas_actualizadas_1999": int(previo.get("total_filas_actualizadas_1999", 0) or 0),
+            "total_reglas_nuevas": int(previo.get("total_reglas_nuevas", 0) or 0),
+            "ultima_actualizacion": previo.get("ultima_actualizacion"),
         }
+
+    def cargar_estado_barrido(self) -> Dict[str, Any]:
+        if not self.estado_barrido_path.exists():
+            return self._nuevo_estado_barrido()
+        try:
+            data = json.loads(self.estado_barrido_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise RuntimeError(
+                f"El checkpoint de barrido está dañado: {self.estado_barrido_path}. "
+                "No se reinició automáticamente para evitar perder el progreso; renombrá el archivo para iniciar desde cero."
+            ) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                f"Formato de checkpoint inválido en {self.estado_barrido_path}; se requiere un objeto JSON."
+            )
+        try:
+            data["tabla_idx"] = int(data.get("tabla_idx", 0))
+            data["offset"] = int(data.get("offset", 0))
+            if data["tabla_idx"] < 0 or data["offset"] < 0:
+                raise ValueError("valores negativos")
+            data.setdefault("ultimo_ean", "")
+            if not isinstance(data["ultimo_ean"], str):
+                raise ValueError("cursor no textual")
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"Los campos del checkpoint son inválidos en {self.estado_barrido_path}; no se avanzó el cursor."
+            ) from exc
+        return data
 
     def guardar_estado_barrido(self, estado: Dict[str, Any]) -> None:
         self.estado_barrido_path.parent.mkdir(parents=True, exist_ok=True)
         estado["ultima_actualizacion"] = datetime.now(timezone.utc).isoformat()
-        self.estado_barrido_path.write_text(
-            json.dumps(estado, ensure_ascii=False, indent=2), encoding="utf-8"
+        temporal = self.estado_barrido_path.with_name(
+            self.estado_barrido_path.name + ".tmp"
         )
+        try:
+            temporal.write_text(
+                json.dumps(estado, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            temporal.replace(self.estado_barrido_path)
+        finally:
+            if temporal.exists():
+                temporal.unlink(missing_ok=True)
         self._emitir("progreso_barrido", dict(estado))
 
     def reiniciar_estado_barrido(self) -> Dict[str, Any]:
-        estado = {
-            "tabla_idx": 0,
-            "offset": 0,
-            "ultimo_ean": "",
-            "vueltas_completadas": 0,
-            "total_productos_leidos": 0,
-            "total_filas_actualizadas_1999": 0,
-            "total_reglas_nuevas": 0,
-            "ultima_actualizacion": None,
-        }
+        estado = self._nuevo_estado_barrido()
         self.guardar_estado_barrido(estado)
         return estado
 
@@ -1143,10 +1182,30 @@ class PipelineMarcas:
         )
         # La selección define tanto qué tabla se lee como cuáles se actualizan.
         tablas_update = list(tablas_barrido)
+        # Un checkpoint solo es válido para el mismo proyecto y selección de tablas.
+        # Evita interpretar un EAN como cursor PK (o viceversa) al cambiar de modo.
+        estado = self.cargar_estado_barrido()
+        identidad_actual = self._identidad_barrido(tablas_barrido)
+        if (
+            estado.get("version") != 2
+            or estado.get("identidad_barrido") != identidad_actual
+            or estado.get("tablas_barrido") != tablas_barrido
+        ):
+            self._log(
+                "Checkpoint inexistente/antiguo o de otra selección de tablas: "
+                "se reinicia el cursor de forma segura y se conservan los contadores históricos.",
+                "WARN",
+            )
+            estado = self._nuevo_estado_barrido(tablas_barrido, conservar=estado)
+            self.guardar_estado_barrido(estado)
+        if int(estado.get("tabla_idx", 0)) > len(tablas_barrido):
+            self._log("Checkpoint fuera de rango: se reinicia el cursor.", "WARN")
+            estado = self._nuevo_estado_barrido(tablas_barrido, conservar=estado)
+            self.guardar_estado_barrido(estado)
+
         self._validar_ean_para_barrido(tablas_barrido)
         self._preanalizar_contexto_global(tablas_barrido, diccionario, solo_diccionario, corrida_id)
         # El barrido de productos_validos usa su PK compuesta; no depende de EAN.
-        estado = self.cargar_estado_barrido()
         if int(estado.get("tabla_idx", 0)) < len(tablas_barrido) and tablas_barrido[int(estado.get("tabla_idx", 0))] == "productos_validos" and estado.get("ultimo_ean"):
             import json
             try:

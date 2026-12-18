@@ -89,6 +89,10 @@ Al finalizar cada vuelta completa, espera 10 minutos, vuelve a cargar `mapeo_mar
 python main.py --continuo --pausa-bloques 2
 ```
 
+## Validación local paso a paso
+
+Seguí el checklist detallado de [docs/PRUEBAS_LOCALES.md](docs/PRUEBAS_LOCALES.md) antes de activar cualquier automatización. Incluye conectividad, muestra inicial, barrido completo, verificación del caché y prueba continua local.
+
 ## Preparación futura para GitHub Actions (todavía inactiva)
 
 La plantilla está guardada en `docs/github-actions/normalizador-dry-run.yml.example`. **No es un workflow activo**: la extensión `.example` impide que GitHub Actions la ejecute y no hay ningún schedule configurado en el repositorio.

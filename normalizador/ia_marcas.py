@@ -44,8 +44,8 @@ class NormalizadorIAMarcas:
     """Resuelve lotes con Gemini; toda decisión de alto impacto queda conservadora."""
 
     ACCIONES_VALIDAS = {"NORMALIZAR", "SIN_MARCA", "REVISAR"}
-    # Incrementar cuando cambien sustancialmente las instrucciones de clasificación.
-    VERSION_PROMPT = "marca-contexto-v2"
+    # Incrementar si cambian el criterio del prompt o el esquema de contexto/decisión cacheado.
+    VERSION_PROMPT = "marca-contexto-v3"
 
     def __init__(self, gemini_pool: GeminiPool, umbral_confianza: float = 0.82):
         self.pool = gemini_pool

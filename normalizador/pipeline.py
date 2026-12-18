@@ -144,8 +144,10 @@ class PipelineMarcas:
                 temporal.unlink(missing_ok=True)
         self._emitir("progreso_barrido", dict(estado))
 
-    def reiniciar_estado_barrido(self) -> Dict[str, Any]:
-        estado = self._nuevo_estado_barrido()
+    def reiniciar_estado_barrido(
+        self, tablas: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        estado = self._nuevo_estado_barrido(tablas)
         self.guardar_estado_barrido(estado)
         return estado
 

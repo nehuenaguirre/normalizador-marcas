@@ -68,7 +68,12 @@ def main() -> None:
         "--limite",
         type=int,
         default=None,
-        help="Cantidad máxima de productos a leer por tabla",
+        help="Tamaño de bloque del barrido completo; en modo --muestra es el máximo por tabla",
+    )
+    parser.add_argument(
+        "--muestra",
+        action="store_true",
+        help="Ejecuta una muestra limitada por tabla en vez de recorrer toda la base",
     )
     parser.add_argument(
         "--barrido-completo",
@@ -97,7 +102,7 @@ def main() -> None:
 
     sin_flags_cli = not any([
         args.dry_run, args.apply, args.probar_conexion, args.cli,
-        args.barrido_completo, args.continuo,
+        args.barrido_completo, args.continuo, args.muestra,
     ])
     if args.ui or sin_flags_cli:
         from ui.visor import iniciar_visor
@@ -111,7 +116,10 @@ def main() -> None:
 
     limite = args.limite if args.limite is not None else config.limite_productos
     pipeline = PipelineMarcas(config)
-    if args.barrido_completo or args.continuo:
+    usar_barrido_completo = (
+        args.barrido_completo or args.continuo or not args.muestra
+    )
+    if usar_barrido_completo:
         resumen = pipeline.ejecutar_barrido_completo(
             apply=bool(args.apply),
             solo_diccionario=bool(args.solo_diccionario),

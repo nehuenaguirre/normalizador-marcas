@@ -868,6 +868,20 @@ class PipelineMarcas:
             motivos.append("regla heredada SIN_MARCA aplicada a una etiqueta no genérica")
         if conflicto_canonico:
             motivos.append("colisión entre reglas con la misma clave canónica")
+        norm_previo = str((regla_previa or {}).get("norm_marca") or "").strip()
+        clave_raw = clave_canonica_busqueda(raw)
+        clave_norm = clave_canonica_busqueda(norm_previo)
+        if (
+            regla_previa
+            and accion in ("VALIDA", "NORMALIZAR", "MANTENER")
+            and norm_previo
+            and clave_raw
+            and clave_norm
+            and clave_raw != clave_norm
+        ):
+            motivos.append(
+                "mapeo histórico cambia la identidad textual de la marca; verificar alias, submarca o fabricante"
+            )
         if raw and (
             len(raw) > 80
             or re.search(r"[,;|]|\b(?:MÁS|MAS)\s+PRODUCTOS\b", raw, re.IGNORECASE)

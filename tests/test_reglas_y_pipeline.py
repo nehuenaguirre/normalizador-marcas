@@ -288,7 +288,83 @@ class TestReglasMarcas(unittest.TestCase):
         decision = resultado["decisiones"][0]
         self.assertEqual(decision["accion"], "REVISAR")
         self.assertEqual(decision["norm_marca"], "ALIVER")
-        self.assertEqual(decision["tipo_confianza"], "COINCIDENCIA_REGLA")
+        self.assertEqual(decision["tipo_confianza"], "FALLBACK_LOCAL")
+
+    def test_muestra_revalida_regla_heredada_con_gemini(self):
+        class PoolCapturador(FakePool):
+            def generar_json(self, prompt):
+                self.prompt = prompt
+                return self.respuesta
+
+        pool = PoolCapturador([
+            {
+                "raw_marca": "ALIVER",
+                "norm_marca": "ALIVER",
+                "accion": "NORMALIZAR",
+                "confianza": 0.97,
+                "motivo": "Los títulos y categorías corresponden a la marca Aliver",
+            }
+        ])
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+        pipeline.config = Config(batch_size_marcas=35)
+        pipeline.pool = pool
+        pipeline.ia = NormalizadorIAMarcas(pool)
+
+        class StorageStub:
+            def registrar_corrida(self, *args, **kwargs):
+                pass
+
+            def exportar_reportes(self, decisiones, **kwargs):
+                return {"csv": Path("reporte.csv"), "json": Path("reporte.json")}
+
+        pipeline.storage = StorageStub()
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "ALIVER", "norm_marca": "SIN MARCA", "accion": "SIN_MARCA"}
+        ])
+        resultado = pipeline._resolver_productos(
+            productos=[
+                {
+                    "marca": "ALIVER",
+                    "ean": "779100",
+                    "nombre": "Crema facial hidratante Aliver 50 ml",
+                    "cat1": "Belleza",
+                    "_tabla_origen": "catalogo_completo",
+                },
+                {
+                    "marca": "ALIVER",
+                    "ean": "779101",
+                    "nombre": "Serum facial Aliver vitamina C",
+                    "cat1": "Belleza",
+                    "_tabla_origen": "catalogo_completo",
+                },
+            ],
+            diccionario=diccionario,
+            tablas_update=[],
+            apply=False,
+            solo_diccionario=False,
+            kpis={
+                "escaneados": 0,
+                "distintas": 0,
+                "diccionario": 0,
+                "ia": 0,
+                "revisar": 0,
+                "actualizadas_1999": 0,
+            },
+            corrida_id="test-muestra-revalidacion",
+        )
+
+        decision = resultado["decisiones"][0]
+        self.assertEqual(decision["accion"], "NORMALIZAR")
+        self.assertEqual(decision["norm_marca"], "ALIVER")
+        self.assertEqual(decision["origen"], "GEMINI_IA")
+        self.assertIn('"mapeo_previo"', pool.prompt)
+        self.assertIn("regla heredada SIN_MARCA", pool.prompt)
+        self.assertEqual(
+            resultado["reglas_preparadas_mapeo_marcas"],
+            [{"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR"}],
+        )
 
     def test_ia_no_convierte_marca_real_a_sin_marca(self):
         candidato = {"raw_marca": "ALIVER", "productos_afectados": 1, "ejemplos": ["Crema Aliver"]}

@@ -709,6 +709,42 @@ class TestReglasMarcas(unittest.TestCase):
             [{"raw_marca": "ALIVER", "norm_marca": "ALIVER", "accion": "NORMALIZAR"}],
         )
 
+    def test_regla_sospechosa_sin_gemini_se_marca_revisar(self):
+        pipeline = PipelineMarcas.__new__(PipelineMarcas)
+        pipeline.cancel_event = threading.Event()
+        pipeline.on_evento = None
+        pipeline.pool = FakePool([])
+        pipeline._global_revalidation_pending = {"Dove Baby"}
+        pipeline._global_ia_decisions = {}
+
+        class StorageStub:
+            def registrar_corrida(self, *args, **kwargs):
+                pass
+
+            def exportar_reportes(self, decisiones, **kwargs):
+                return {"csv": Path("reporte.csv"), "json": Path("reporte.json")}
+
+        pipeline.storage = StorageStub()
+        diccionario = DiccionarioMarcas([
+            {"raw_marca": "Dove Baby", "norm_marca": "DOVE", "accion": "VALIDA"}
+        ])
+        resultado = pipeline._resolver_productos(
+            productos=[{"marca": "Dove Baby", "nombre": "Jabón Dove Baby"}],
+            diccionario=diccionario,
+            tablas_update=[],
+            apply=False,
+            solo_diccionario=True,
+            kpis={
+                "escaneados": 0, "distintas": 0, "diccionario": 0, "ia": 0,
+                "revisar": 0, "actualizadas_1999": 0,
+            },
+            corrida_id="test-sin-gemini",
+        )
+        decision = resultado["decisiones"][0]
+        self.assertEqual(decision["accion"], "REVISAR")
+        self.assertEqual(decision["norm_marca"], "DOVE BABY")
+        self.assertIn("Gemini no está disponible", decision["motivo"])
+
     def test_preanalisis_revalida_reglas_sin_marca_y_colisiones_canonicas(self):
         class PoolCapturador(FakePool):
             def generar_json(self, prompt):
